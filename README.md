@@ -57,6 +57,8 @@ In the viewer, enable **Preview impostor** and zoom out past **Distance** (25 wo
 | `WizardTower`, `Temple`, `Obelisk`, `Portal` (the swirl mesh has `userData.portalSwirl`, spin it for animation), `Ruins` (`complexity` 0-4), `Gravestone`, `Shrine`, `Pyramid` | size options, `seed` | Fantasy structures (`src/models/Structures.ts`) | per model |
 | `Campfire`, `Torch`, `Lantern`, `Chest`, `Barrel`, `Crate`, `Banner`, `Cart`, `Anvil`, `Table`, `Chair`, `Bed` | size options, `lit`/`open`, `seed` | Props (`src/models/Props.ts`) | per model |
 | `Mushroom`, `GiantMushroom`, `Cactus`, `PalmTree`, `Stump`, `Log`, `Reeds`, `Pumpkin`, `Rowboat`, `Ship` | size options, `seed` | Flora and boats (`src/models/Flora.ts`) | per model |
+| `ThatchedCottage`, `TimberBarn`, `StiltedGranary`, `StoneChapel`, `VillageTavern`, `VillageGatehouse`, `Watermill` | `seed`, plus `clearance` (granary), `opening` (gatehouse), `paddles` (mill) | Static medieval village buildings | per model |
+| `BlacksmithForge`, `BreadOven`, `GrainSack`, `Haystack`, `FlowerPlanter`, `QuenchBarrel`, `WaterTrough`, `Wheelbarrow`, `LampPost`, `WallSconce`, `WoodenGate`, `WheatPatch`, `VillageGroundTile` | `seed`, plus style options below | Static medieval village props, crops and ground tiles | per model |
 
 `Forest` (`src/Forest.js`) builds thousands of `LeafTree`s (or, with `treeType: 'stylized'`, `StylizedTree`s) cheaply enough to fly over on a phone. Only the nearest trees are real 3D trees; farther away the forest is an illusion, in tiers chosen per tree by its distance:
 
@@ -131,6 +133,18 @@ new House({ type: 'longhouse' });  // 2.8 x 6, gable roof, ridge along Z
 new House({ type: 'towerhouse' }); // 2.4 x 2.4, 5 high, pyramid roof, two window rows
 ```
 Proportions, wall and roof colours and window layout vary per instance. The door is on the `+Z` side. Colliders include the solid `body`, the shaped `roof`, separate `chimney` shaft and cap boxes, the foundation and doorstep, and balcony floors and rails when present. The door is not a gap in the body collider.
+
+### Medieval village
+
+These are original procedural models inspired by the asset selection in [Polyfork's Medieval Village Kit](https://github.com/lucas-martinic/polyfork-catalog/blob/main/kits/medieval-village-kit-ca0b43.md). No Polyfork files are used. Buildings face `+Z`; `VillageGatehouse` has a passable arch along Z. The waterwheel and farm gate are static; `open: true` selects an open gate pose at construction.
+
+```js
+scene.add(new VillageGatehouse({ seed: 42, opening: 3 }));
+scene.add(new QuenchBarrel({ seed: 42, filled: false, position: [4, 0, 0] }));
+scene.add(new VillageGroundTile({ seed: 42, surface: 'cobble', width: 2 }));
+```
+
+`lit` toggles the look of `BlacksmithForge`, `LampPost` and `WallSconce` without adding a light. `filled` controls static water in `QuenchBarrel` and `WaterTrough`; the trough also takes `length`. `FlowerPlanter` takes `flowers`, `WheatPatch` takes `stalks`, and `WoodenGate` takes `width`. `VillageGroundTile` accepts `'dirt'`, `'grass'` or `'cobble'` and has an exact square footprint for grid placement.
 
 ### Cleaning up
 Trees, houses and castles own merged geometries (shared unit geometries are never freed). Call `model.dispose()` when you permanently remove one, e.g. when the viewer rebuilds a model. Not calling it only leaks memory; it never breaks rendering. Textures and their materials are shared by all models and are not freed by `dispose()`; call `disposeTextures()` when a whole world is discarded.

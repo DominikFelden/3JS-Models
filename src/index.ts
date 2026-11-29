@@ -26,4 +26,10 @@ export { Well, Windmill, Watchtower, Bridge, FENCE_STYLES, Fence, Signpost, Mark
 export { WizardTower, Temple, Obelisk, Portal, Ruins, Gravestone, Shrine, Pyramid } from './models/Structures.ts';
 export { Campfire, Torch, Lantern, Chest, Barrel, Crate, Banner, Cart, Anvil, Table, Chair, Bed } from './models/Props.ts';
 export { Mushroom, GiantMushroom, Cactus, PalmTree, Stump, Log, Reeds, Pumpkin, Rowboat, Ship } from './models/Flora.ts';
+export { ThatchedCottage, TimberBarn, StiltedGranary, StoneChapel, VillageTavern, VillageGatehouse, Watermill } from './models/MedievalBuildings.ts';
+export {
+  BlacksmithForge, BreadOven, GrainSack, Haystack, FlowerPlanter, QuenchBarrel, WaterTrough,
+  Wheelbarrow, LampPost, WallSconce, WoodenGate, WheatPatch, VillageGroundTile, VILLAGE_GROUND_SURFACES,
+} from './models/MedievalProps.ts';
+export type { MedievalOptions } from './models/medievalParts.ts';
 export { setToonShading, resetToonShading, toonSettings, TOON_UNIFORMS, ToonOutlines } from './toon/index.ts';
