@@ -386,6 +386,20 @@ test('registry is grouped by category, sorted alphabetically, starts with Styliz
   }
 });
 
+test('every viewer model merges all of its parts', (t) => {
+  // three only logs a failed mergeGeometries (e.g. a UV-less sheet and a box sharing one material) and then
+  // drops every part of that material, so any console.error while building counts as a failure.
+  const errors = t.mock.method(console, 'error', () => {});
+  const broken = [];
+  // Seed 1 builds a round tent, seed 7 a ridge tent: their canvas and interior parts mix different geometries.
+  for (const m of models) for (const seed of [1, 7]) {
+    const before = errors.mock.callCount();
+    m.create({ seed, complexity: 1 });
+    if (errors.mock.callCount() > before) broken.push(`${m.name} (seed ${seed})`);
+  }
+  assert.deepStrictEqual(broken, []);
+});
+
 test('Tree options: trunk size, leaf size, leaf type, colours and complexity 20', async () => {
   assert.strictEqual(MAX_TREE_COMPLEXITY, 20);
   assert.ok(Object.keys(LEAF_TYPES).length >= 5);

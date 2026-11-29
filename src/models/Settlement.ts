@@ -1,65 +1,399 @@
-import { BoxGeometry, CylinderGeometry, ConeGeometry, SphereGeometry, Color, Quaternion, Vector3 } from 'three';
+import {
+  BoxGeometry, CylinderGeometry, ConeGeometry, CircleGeometry, IcosahedronGeometry, LatheGeometry, Float32BufferAttribute,
+  Color, Quaternion, Vector2, Vector3,
+} from 'three';
 import { WorldModel, MergeBuilder, shared, material } from '../WorldModel.ts';
+import { pooledMaterial } from '../textures/pool.ts';
 import { trianglesGeometry, gridTriangles, withBackFaces, rockBlob, BLOB_VARIANTS, hash3 } from './terrain.ts';
 
+// ---------------------------------------------------------------------------
+// Shared geometry, colours and helpers.
+//
+// Seed stability: the base stream (`this.random()` / `this.rand()`) keeps
+// exactly the draws of the first release of these models, so a stored seed
+// rebuilds the same base shape and colliders. Everything added later (styles,
+// props, trims, wear) draws from the detail stream (`this.detail*()`).
+// ---------------------------------------------------------------------------
+
+// Primitives are cached with `shared()`, so every instance reuses the same
+// buffers; low segment counts suit the flat-shaded, hand-painted look.
 const boxG = () => shared('settlement:box', () => new BoxGeometry(1, 1, 1));
 const cylG = () => shared('settlement:cyl', () => new CylinderGeometry(1, 1, 1, 8, 1));
+/** Six-sided cylinder for thin round parts (pegs, grips, poles) that need no smooth outline. */
+const thinCylG = () => shared('settlement:cyl6', () => new CylinderGeometry(1, 1, 1, 6, 1));
 const coneG = () => shared('settlement:cone', () => new ConeGeometry(1, 1, 8, 1));
 const pyramidG = () => shared('settlement:pyramid', () => {
   const g = new ConeGeometry(1, 1, 4, 1);
   g.rotateY(Math.PI / 4);
   return g;
 });
+/** Open-ended 8-sided band (hoops, rope coils): the ends are hidden inside what it wraps. */
+const hoopG = () => shared('settlement:hoop', () => new CylinderGeometry(1, 1, 1, 8, 1, true));
+/** Flat upward-facing disc of unit radius (water, lids, rugs): 8 triangles. */
+const discG = () => shared('settlement:disc', () => new CircleGeometry(1, 8).rotateX(-Math.PI / 2));
+/** 20-triangle ball for fruit, moss clumps, knobs and lumps: round enough at this size. */
+const ballG = () => shared('settlement:ball', () => new IcosahedronGeometry(1, 0));
+const lathe = (points, segments) => new LatheGeometry(points.map(([x, y]) => new Vector2(x, y)), segments);
+/** Bucket or tub: unit radius at the rim, narrower foot, height 1, centred. */
+const bucketG = () => shared('settlement:bucket', () => new CylinderGeometry(1, 0.78, 1, 8, 1));
+/** Barrel: bulging staves, unit radius at the belly, from y = 0 to 1, closed at both ends. */
+const barrelG = () => shared('settlement:barrel', () => lathe([[0, 0], [0.84, 0], [0.95, 0.2], [1, 0.5], [0.95, 0.8], [0.84, 1], [0, 1]], 8));
+/** Grain sack: soft belly, cinched neck and a floppy top, from y = 0 to 1.1. */
+const sackG = () => shared('settlement:sack', () => lathe([[0, 0], [0.8, 0.02], [1, 0.28], [0.92, 0.62], [0.5, 0.86], [0.36, 0.92], [0.48, 1.02], [0, 1.1]], 7));
 
-const ROPE = 0x8a7550;
+const ROPE = 0x8a7550, IRON = 0x38332e, MOSS = 0x5f7d36, WATER = 0x1d3b47, STRAW = 0xc29a5a, BRASS = 0xb88a3c;
 const CLOTH = [0xa83a32, 0x3a5f9a, 0xc9a23a, 0x4a8a4a, 0xd8d0b8, 0x8a4a8a];
 const pickOf = (m, arr) => arr[Math.floor(m.random() * arr.length)];
 const clamp = (v, lo, hi, fb) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fb);
+const axisX = new Vector3(1, 0, 0), axisY = new Vector3(0, 1, 0), axisZ = new Vector3(0, 0, 1);
+const turnX = (a) => new Quaternion().setFromAxisAngle(axisX, a);
+const turnY = (a) => new Quaternion().setFromAxisAngle(axisY, a);
+const turnZ = (a) => new Quaternion().setFromAxisAngle(axisZ, a);
 
-/** Box between two points (a beam / strut). */
+/** Linear RGB multiplier of a hex colour (vertex colours are linear, like `Color`). */
+const rgb = (hex) => { const c = new Color(hex); return [c.r, c.g, c.b]; };
+/** A tint (number or [r, g, b]) multiplied by `k`. */
+const dim = (tint, k) => (typeof tint === 'number' ? tint * k : tint.map((v) => v * k));
+/**
+ * One flat white, vertex-coloured material for all the small coloured parts of a
+ * model (iron, rope, moss, fruit, clay, water): each part bakes its colour into
+ * the vertex colours with `tint: tone(hex)`, so they merge into a single draw call
+ * instead of one material per colour.
+ */
+const paint = () => material(0xffffff, true, true);
+/** Tint that paints a `paint()` part in `hex`, shaded by `k` (number or [r, g, b]). */
+function tone(hex, k: any = 1) {
+  const c = rgb(hex), m = typeof k === 'number' ? [k, k, k] : k;
+  return [c[0] * m[0], c[1] * m[1], c[2] * m[2]];
+}
+
+/**
+ * Straw for thatch and sacks of hay: the dry variant of the grass texture, recoloured. The
+ * green grass variants cannot be recoloured this far (they turn olive), so the variant is fixed.
+ */
+const strawMaterial = () => pooledMaterial('grass', 4, { color: STRAW, flatShading: true, vertexColors: true, roughness: 0.95 });
+
+/**
+ * Hand-built triangles that merge with the three.js primitives: double-sided by
+ * default, and with an empty UV set, because plain materials keep the UVs of
+ * primitives and parts only merge when they all have the same attributes.
+ */
+function soup(tris, doubleSided = true) {
+  const single = trianglesGeometry(tris);
+  const g = doubleSided ? withBackFaces(single) : single;
+  if (g !== single) single.dispose();
+  g.setAttribute('uv', new Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+  return g;
+}
+
+/**
+ * Box between two points (a beam / strut). `thick` is a number or [x, z]. The
+ * box turns along the shortest arc from upright, so a board running in the YZ
+ * plane keeps its local x axis on world X (a flat bargeboard stays flat).
+ */
 function beam(b, mat, a, c, thick, opts: any = {}) {
   const A = new Vector3(...a), C = new Vector3(...c);
   const dir = C.clone().sub(A);
   const len = dir.length();
-  const q = new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), dir.normalize());
-  b.add(boxG(), mat, { position: A.add(C).multiplyScalar(0.5).toArray(), scale: [thick, len, thick], quaternion: q, ...opts });
+  const q = new Quaternion().setFromUnitVectors(axisY, dir.normalize());
+  const [tx, tz] = Array.isArray(thick) ? thick : [thick, thick];
+  b.add(boxG(), mat, { position: A.add(C).multiplyScalar(0.5).toArray(), scale: [tx, len, tz], quaternion: q, ...opts });
+}
+
+/** Add a temporary geometry and dispose it (MergeBuilder clones). */
+function once(b, g, mat, opts: any = {}) {
+  b.add(g, mat, opts);
+  g.dispose();
+}
+
+/** Point `[x, y, z]` of a part's local frame, turned by `turn` and moved to `base`. */
+const placeAt = (base, turn) => (x, y, z) => new Vector3(x, y, z).applyQuaternion(turn).add(base).toArray();
+
+/** Wooden bucket with two iron hoops and a bail handle; `base` is the centre of its foot. */
+function addBucket(b, wood, base, turn, s = 1, tint: any = 1) {
+  const r = 0.13 * s, height = 0.22 * s, iron = paint(), dark = tone(IRON), at = placeAt(base, turn);
+  b.add(bucketG(), wood, { position: at(0, height / 2, 0), scale: [r, height, r], quaternion: turn, tint });
+  b.add(discG(), iron, { position: at(0, height + 0.003, 0), scale: [r * 0.84, 1, r * 0.84], quaternion: turn, tint: tone(WATER, 0.6) });
+  for (const f of [0.2, 0.82]) {
+    const hoop = r * (0.78 + 0.22 * f) + 0.006;
+    b.add(hoopG(), iron, { position: at(0, height * f, 0), scale: [hoop, 0.022 * s, hoop], quaternion: turn, tint: dark });
+  }
+  // The bail: two iron straps meeting above the middle.
+  for (const side of [-1, 1]) beam(b, iron, at(side * r, height - 0.02 * s, 0), at(0, height + 0.12 * s, 0), 0.016 * s, { tint: dark });
+}
+
+/** Barrel with two iron hoops; `base` is the centre of its foot, `turn` can lay it down. */
+function addBarrel(b, wood, base, turn, radius, height, tint: any = 1) {
+  const at = placeAt(base, turn);
+  b.add(barrelG(), wood, { position: at(0, 0, 0), scale: [radius, height, radius], quaternion: turn, tint });
+  for (const f of [0.2, 0.8]) {
+    b.add(hoopG(), paint(), { position: at(0, height * f, 0), scale: [radius * 0.97, 0.05 * height, radius * 0.97], quaternion: turn, tint: tone(IRON) });
+  }
+}
+
+/** Slatted crate: a plank box with two darker bands of battens; `[x, y, z]` is the centre of its foot. */
+function addCrate(b, wood, [x, y, z], [w, h, d], yaw = 0, tint: any = 1) {
+  b.add(boxG(), wood, { position: [x, y + h / 2, z], scale: [w, h, d], yaw, tint });
+  for (const f of [0.18, 0.84]) b.add(boxG(), wood, { position: [x, y + h * f, z], scale: [w + 0.02, h * 0.14, d + 0.02], yaw, tint: dim(tint, 0.7) });
+}
+
+/** Grain sack tied with a rope; `[x, y, z]` is the centre of its foot, `s` its height in metres. */
+function addSack(b, cloth, [x, y, z], s, yaw = 0, tint: any = 1) {
+  b.add(sackG(), cloth, { position: [x, y, z], scale: [s * 0.5, s / 1.1, s * 0.42], yaw, tint });
+  b.add(thinCylG(), paint(), { position: [x, y + s * 0.84, z], scale: [s * 0.2, s * 0.05, s * 0.17], yaw, tint: tone(ROPE) });
+}
+
+/** Flattened clump of moss lying on a surface at `[x, y, z]`, `size` across. */
+function addMoss(m, b, [x, y, z], size) {
+  b.add(ballG(), paint(), { position: [x, y, z], scale: [size, size * 0.35, size * m.detailRand(0.6, 1)], yaw: m.detailRand(0, Math.PI), tint: tone(MOSS, m.detailRand(0.75, 1.15)) });
 }
 
 /**
- * Stone well with a timber roof. Base at y = 0, centred on the origin.
- * Options: `radius` (curb radius, 0.5..2, default 0.9), `roofed` (default true).
- * Colliders: 'curb' cylinder, plus 'post', 'windlass' and 'roof' when roofed.
+ * Iron lantern with a glowing core; `[x, y, z]` is its foot. `glow` is the
+ * model's self-lit lamp material, so the lantern still reads in shadow and at dusk.
+ */
+function addLantern(b, glow, [x, y, z], s = 1) {
+  const iron = paint(), dark = tone(IRON);
+  b.add(boxG(), iron, { position: [x, y + 0.015 * s, z], scale: [0.14 * s, 0.03 * s, 0.14 * s], tint: dark });
+  b.add(boxG(), glow, { position: [x, y + 0.12 * s, z], scale: [0.1 * s, 0.17 * s, 0.1 * s] });
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    b.add(boxG(), iron, { position: [x + sx * 0.055 * s, y + 0.12 * s, z + sz * 0.055 * s], scale: [0.018 * s, 0.19 * s, 0.018 * s], tint: dark });
+  }
+  b.add(pyramidG(), iron, { position: [x, y + 0.255 * s, z], scale: [0.11 * s, 0.09 * s, 0.11 * s], tint: dark });
+  b.add(boxG(), iron, { position: [x, y + 0.32 * s, z], scale: [0.012 * s, 0.05 * s, 0.05 * s], tint: dark });
+}
+
+/** Roof styles of a Well (`roof` option). 'open' keeps the frame and windlass without a roof. */
+export const WELL_ROOFS = ['hip', 'gable', 'thatch', 'open'];
+/** Stonework of a Well's curb (`ring` option): cut coping stones, or fieldstones bulging out of the wall. */
+export const WELL_RINGS = ['ashlar', 'rubble'];
+/** Inner radius of the well shaft as a fraction of the curb radius. */
+const SHAFT = 0.74;
+/** Well curb (unit radius and height): outer wall, flat rim and the inner shaft wall down to the water. */
+const curbG = () => shared('settlement:curb', () => lathe([[1, 0], [1, 1], [SHAFT, 1], [SHAFT, 0.76]], 10));
+
+/**
+ * Stone well with a timber frame, windlass and roof. Base at y = 0, centred on the origin.
+ * Options: `radius` (curb radius, 0.5..2, default 0.9), `roofed` (default true),
+ * `roof` (one of WELL_ROOFS, default: seeded 'hip' | 'gable' | 'thatch'), `ring` (one of WELL_RINGS, default seeded).
+ * Per seed: coping and moss, crank side, how far the bucket is lowered, a flagstone apron, a spare pail,
+ * and a plank lid or a bucket on the rim when unroofed.
+ * Colliders: 'curb' cylinder, plus 'post', 'windlass' and 'roof' when roofed. The open frame has no
+ * 'roof'; the gable adds a second 'roof' hull for its gable ends.
  */
 export class Well extends WorldModel {
   declare random: any;
+  /** Roof style that was built ('none' when `roofed` is false). */
+  declare roof: string;
+  /** Curb stonework that was built. */
+  declare ring: string;
   constructor(options: any = {}) {
     super('Well', options);
+    // Base stream (seed-stable): curb radius, then the curb's tint.
     const r = clamp(options.radius, 0.5, 2, 0.9) * this.rand(0.9, 1.1);
+    const curbTint = this.rand(0.9, 1.05);
     const roofed = options.roofed !== false;
-    const stone = this.surface('stone'), wood = this.surface('planks'), roof = this.surface('shingle');
+    const stone = this.surface('stone'), wood = this.surface('planks'), shingle = this.surface('shingle');
+    // Seeded styles are drawn even when an option pins them, so pinning one keeps the other details.
+    const seededRoof = this.detailPick(['hip', 'gable', 'thatch']), seededRing = this.detailPick(WELL_RINGS);
+    this.roof = !roofed ? 'none' : WELL_ROOFS.includes(options.roof) ? options.roof : seededRoof;
+    this.ring = WELL_RINGS.includes(options.ring) ? options.ring : seededRing;
     const b = new MergeBuilder();
-    const h = 0.8;
-    b.add(cylG(), stone, { position: [0, h / 2, 0], scale: [r, h, r], grime: true, tint: this.rand(0.9, 1.05) });
-    b.add(cylG(), material(0x1b3a4a, true), { position: [0, h + 0.005, 0], scale: [r * 0.75, 0.01, r * 0.75] });
+    const h = 0.8, postHeight = 1.9;
+    this.buildCurb(b, stone, r, h, curbTint);
     this.addShape('cylinder', { radius: r, height: h }, [0, h / 2, 0], null, 'curb');
     if (roofed) {
-      const ph = 1.9;
-      for (const s of [-1, 1]) {
-        b.add(boxG(), wood, { position: [s * (r - 0.05), h + ph / 2, 0], scale: [0.12, ph, 0.12] });
-        this.addShape('box', { size: [0.12, ph, 0.12] }, [s * (r - 0.05), h + ph / 2, 0], null, 'post');
-      }
-      const windlassPosition = [0, h + ph - 0.35, 0];
-      const windlassRotation = new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), Math.PI / 2);
-      b.add(cylG(), wood, { position: windlassPosition, scale: [0.07, 2 * r, 0.07], quaternion: windlassRotation });
-      this.addShape('cylinder', { radius: 0.07, height: 2 * r }, windlassPosition, windlassRotation, 'windlass');
-      b.add(cylG(), material(ROPE, true), { position: [0, h + ph - 0.7, 0], scale: [0.02, 0.7, 0.02] });
-      b.add(cylG(), wood, { position: [0, h + ph - 1.1, 0], scale: [0.14, 0.2, 0.14] }); // bucket
-      const rh = 0.8;
-      b.add(pyramidG(), roof, { position: [0, h + ph + rh / 2, 0], scale: [(r + 0.35) / 0.7071, rh, 0.6 / 0.7071 * 1.0] });
-      const x = r + 0.35, y = h + ph, z = 0.6;
-      this.addShape('convex', { points: [[-x, y, -z], [x, y, -z], [x, y, z], [-x, y, z], [0, y + rh, 0]] }, [0, 0, 0], null, 'roof');
+      this.buildFrame(b, wood, r, h, postHeight);
+      if (this.roof !== 'open') this.buildRoof(b, wood, shingle, r, h + postHeight);
+    } else {
+      this.buildCover(b, wood, r, h);
     }
+    this.buildSurroundings(b, stone, wood, r);
     b.build(this);
+  }
+
+  /** Curb ring with the water sunk below the rim, cut coping stones or bulging fieldstones, and moss. */
+  buildCurb(b, stone, r, h, tint) {
+    b.add(curbG(), stone, { scale: [r, h, r], grime: true, tint });
+    b.add(discG(), paint(), { position: [0, h * 0.8, 0], scale: [r * SHAFT, 1, r * SHAFT], tint: tone(WATER) });
+    const rimRadius = r * (1 + SHAFT) / 2, rimDepth = r * (1 - SHAFT) + 0.08;
+    if (this.ring === 'ashlar') {
+      // Cut coping stones, a little uneven in height and colour.
+      const n = Math.max(8, Math.round((2 * Math.PI * rimRadius) / 0.42)), chord = (2 * Math.PI * rimRadius) / n;
+      for (let k = 0; k < n; k++) {
+        const a = ((k + 0.5) / n) * Math.PI * 2, tall = this.detailRand(0.09, 0.13);
+        b.add(boxG(), stone, {
+          position: [Math.cos(a) * rimRadius, h + tall / 2 - 0.01, Math.sin(a) * rimRadius], scale: [chord * 0.95, tall, rimDepth],
+          yaw: Math.PI / 2 - a + this.detailRand(-0.04, 0.04), tint: tint * this.detailRand(0.85, 1.1),
+        });
+      }
+      // Usually a darker plinth course around the foot.
+      if (this.detailChance(0.7)) {
+        const m = Math.max(8, Math.round((2 * Math.PI * r) / 0.55));
+        for (let k = 0; k < m; k++) {
+          const a = ((k + 0.25) / m) * Math.PI * 2;
+          b.add(boxG(), stone, {
+            position: [Math.cos(a) * (r - 0.03), 0.07, Math.sin(a) * (r - 0.03)], scale: [(2 * Math.PI * r) / m * 0.96, 0.14, 0.13],
+            yaw: Math.PI / 2 - a, tint: tint * this.detailRand(0.68, 0.82), grime: true,
+          });
+        }
+      }
+    } else {
+      // Lumpy fieldstones bedded around the foot, and flat stones laid around the rim as coping.
+      for (let k = this.detailInt(5, 8); k > 0; k--) {
+        const a = this.detailRand(0, Math.PI * 2);
+        b.add(rockBlob(k, 0), stone, {
+          position: [Math.cos(a) * (r + 0.03), 0.06, Math.sin(a) * (r + 0.03)], scale: [this.detailRand(0.18, 0.28), this.detailRand(0.14, 0.2), this.detailRand(0.14, 0.2)],
+          yaw: Math.PI / 2 - a, tint: tint * this.detailRand(0.75, 1), grime: true,
+        });
+      }
+      const n = Math.max(6, Math.round((2 * Math.PI * rimRadius) / 0.6));
+      for (let k = 0; k < n; k++) {
+        const a = ((k + this.detailRand(0.3, 0.7)) / n) * Math.PI * 2;
+        b.add(rockBlob(k + 3, 0, false), stone, {
+          position: [Math.cos(a) * rimRadius, h + 0.035, Math.sin(a) * rimRadius], scale: [(Math.PI * rimRadius) / n * 1.05, 0.075, rimDepth * 0.55],
+          yaw: Math.PI / 2 - a, tint: tint * this.detailRand(0.85, 1.1),
+        });
+      }
+    }
+    // Moss in the joints of the rim and around the foot.
+    for (let k = this.detailInt(1, 3); k > 0; k--) {
+      const a = this.detailRand(0, Math.PI * 2), onRim = this.detailChance(0.5);
+      addMoss(this, b, onRim
+        ? [Math.cos(a) * rimRadius, h + 0.11, Math.sin(a) * rimRadius]
+        : [Math.cos(a) * (r + 0.02), 0.05, Math.sin(a) * (r + 0.02)], onRim ? 0.12 : 0.16);
+    }
+  }
+
+  /** Two posts with foot clamps and knee braces, a top plate, and the windlass with crank, rope and bucket. */
+  buildFrame(b, wood, r, h, postHeight) {
+    const top = h + postHeight, px = r - 0.05;
+    for (const s of [-1, 1]) {
+      b.add(boxG(), wood, { position: [s * px, h + postHeight / 2, 0], scale: [0.12, postHeight, 0.12], tint: this.detailTint(0.08) });
+      this.addShape('box', { size: [0.12, postHeight, 0.12] }, [s * px, h + postHeight / 2, 0], null, 'post');
+      b.add(boxG(), wood, { position: [s * px, h + 0.1, 0], scale: [0.2, 0.08, 0.24], tint: 0.75 });
+      beam(b, wood, [s * px, top - 0.22, 0], [s * (px - 0.26), top - 0.06, 0], 0.06, { tint: 0.85 });
+    }
+    b.add(boxG(), wood, { position: [0, top - 0.05, 0], scale: [2 * r + 0.3, 0.1, 0.13], tint: 0.9 });
+    const windlassPosition = [0, top - 0.35, 0];
+    const windlassRotation = turnZ(Math.PI / 2);
+    b.add(cylG(), wood, { position: windlassPosition, scale: [0.07, 2 * r, 0.07], quaternion: windlassRotation });
+    this.addShape('cylinder', { radius: 0.07, height: 2 * r }, windlassPosition, windlassRotation, 'windlass');
+    const iron = paint(), y = windlassPosition[1];
+    b.add(cylG(), iron, { position: windlassPosition, scale: [0.095, this.detailRand(0.22, 0.4), 0.095], quaternion: windlassRotation, tint: tone(ROPE) });
+    // Crank on a seeded side: an axle stub through the post, an iron arm (never pointing up into
+    // the top plate) and a wooden grip.
+    const side = this.detailPick([-1, 1]), angle = this.detailRand(0.8, Math.PI * 2 - 0.8), arm = 0.26;
+    b.add(boxG(), iron, { position: [side * (r + 0.03), y, 0], scale: [0.14, 0.05, 0.05], tint: tone(IRON) });
+    const armX = side * (r + 0.09), up = Math.cos(angle), out = Math.sin(angle);
+    b.add(boxG(), iron, { position: [armX, y + up * arm / 2, out * arm / 2], scale: [0.035, arm + 0.04, 0.05], quaternion: turnX(angle), tint: tone(IRON) });
+    b.add(thinCylG(), wood, { position: [armX + side * 0.08, y + up * arm, out * arm], scale: [0.03, 0.16, 0.03], quaternion: windlassRotation, tint: 0.85 });
+    // Rope down to the bucket, lowered a seeded distance (never into the water).
+    const bucketRim = y - this.detailRand(0.45, 1.3);
+    rope(b, [0, y, 0.095], [0, bucketRim + 0.1, 0.095], 0.02);
+    addBucket(b, wood, new Vector3(0, bucketRim - 0.22, 0.095), turnY(this.detailRand(0, Math.PI)), 1, this.detailTint(0.1));
+  }
+
+  /** Roof over the frame (`y0` = eave height). Every style keeps the original hip hull as its 'roof' collider. */
+  buildRoof(b, wood, shingle, r, y0) {
+    const rise = 0.8, X = r + 0.35, Z = 0.6;
+    this.addShape('convex', { points: [[-X, y0, -Z], [X, y0, -Z], [X, y0, Z], [-X, y0, Z], [0, y0 + rise, 0]] }, [0, 0, 0], null, 'roof');
+    if (this.roof === 'hip') {
+      b.add(pyramidG(), shingle, { position: [0, y0 + rise / 2, 0], scale: [X / 0.7071, rise, Z / 0.7071] });
+      // Hip caps along the four slanted edges, fascia boards under the eaves and a finial.
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) beam(b, wood, [sx * X, y0, sz * Z], [0, y0 + rise, 0], 0.06, { tint: 0.7 });
+      for (const s of [-1, 1]) {
+        b.add(boxG(), wood, { position: [0, y0 - 0.04, s * (Z - 0.02)], scale: [2 * X, 0.08, 0.04], tint: 0.8 });
+        b.add(boxG(), wood, { position: [s * (X - 0.02), y0 - 0.04, 0], scale: [0.04, 0.08, 2 * Z], tint: 0.8 });
+      }
+      b.add(thinCylG(), wood, { position: [0, y0 + rise + 0.06, 0], scale: [0.03, 0.2, 0.03], tint: 0.7 });
+      b.add(ballG(), wood, { position: [0, y0 + rise + 0.18, 0], scale: [0.06, 0.07, 0.06], tint: 0.7 });
+    } else if (this.roof === 'gable') {
+      // Two shingled planes meeting at a ridge along X, boarded gable ends and bargeboards that
+      // often cross above the ridge.
+      const slope = Math.atan2(rise, Z), run = Math.hypot(Z, rise) + 0.12;
+      for (const s of [-1, 1]) {
+        const down = [0, -Math.sin(slope), s * Math.cos(slope)], normal = [0, Math.cos(slope), s * Math.sin(slope)];
+        b.add(boxG(), shingle, {
+          position: [0, y0 + rise + down[1] * run / 2 + normal[1] * 0.03, down[2] * run / 2 + normal[2] * 0.03],
+          scale: [2 * X + 0.2, 0.06, run], quaternion: turnX(s * slope),
+        });
+      }
+      b.add(boxG(), wood, { position: [0, y0 + rise + 0.05, 0], scale: [2 * X + 0.26, 0.1, 0.1], quaternion: turnX(Math.PI / 4), tint: 0.75 });
+      const px = r - 0.05, cross = this.detailChance(0.6) ? 0.2 : 0.03;
+      for (const sx of [-1, 1]) {
+        once(b, soup([[[sx * px, y0, -Z + 0.05], [sx * px, y0, Z - 0.05], [sx * px, y0 + rise - 0.05, 0]]]), wood, { tint: 0.8 });
+        b.add(boxG(), wood, { position: [sx * px, y0 - 0.04, 0], scale: [0.1, 0.08, 2 * Z], tint: 0.85 });
+        for (const s of [-1, 1]) {
+          const ex = sx * (X + 0.11);
+          beam(b, wood, [ex, y0 - 0.1, s * (Z + 0.14)], [ex, y0 + rise + Math.sin(slope) * cross + 0.06, -s * Math.cos(slope) * cross], [0.05, 0.13], { tint: 0.7 });
+        }
+      }
+      this.addShape('convex', { points: [[-X, y0, -Z], [X, y0, -Z], [X, y0, Z], [-X, y0, Z], [-X, y0 + rise, 0], [X, y0 + rise, 0]] }, [0, 0, 0], null, 'roof');
+    } else {
+      // Thatch: a thick straw hip roof. A darker band under the eaves shows its thickness, a second
+      // course halfway up gives the layered look, and a bound straw knot crowns the top.
+      const straw = strawMaterial(), over = 0.1, eaveY = y0 - 0.08, height = rise + 0.14;
+      const halfX = X + over, halfZ = Z + over;
+      b.add(pyramidG(), straw, { position: [0, eaveY + height / 2, 0], scale: [halfX / 0.7071, height, halfZ / 0.7071], uv: 'face', tint: this.detailRand(0.9, 1.08) });
+      const course = 0.45, courseHeight = height * (1 - course) + 0.05;
+      b.add(pyramidG(), straw, {
+        position: [0, eaveY + height * course + courseHeight / 2, 0], uv: 'face', tint: this.detailRand(0.98, 1.12),
+        scale: [(halfX * (1 - course) + 0.06) / 0.7071, courseHeight, (halfZ * (1 - course) + 0.06) / 0.7071],
+      });
+      for (const s of [-1, 1]) {
+        b.add(boxG(), straw, { position: [0, eaveY - 0.05, s * (halfZ - 0.05)], scale: [2 * halfX, 0.12, 0.1], uv: 'face', tint: 0.62 });
+        b.add(boxG(), straw, { position: [s * (halfX - 0.05), eaveY - 0.05, 0], scale: [0.1, 0.12, 2 * halfZ - 0.2], uv: 'face', tint: 0.62 });
+      }
+      b.add(ballG(), straw, { position: [0, eaveY + height + 0.02, 0], scale: [0.16, 0.12, 0.16], uv: 'face', tint: 0.85 });
+      b.add(thinCylG(), wood, { position: [0, eaveY + height + 0.14, 0], scale: [0.025, 0.16, 0.025], tint: 0.7 });
+    }
+  }
+
+  /** Unroofed well: a plank lid over most of the shaft, or a bucket and a rope coil left on the rim. */
+  buildCover(b, wood, r, h) {
+    const rimRadius = r * (1 + SHAFT) / 2, top = h + 0.12;
+    if (this.detailChance(0.6)) {
+      // Four boards pushed a little off centre, each cut to end on the coping, held by two battens.
+      const yaw = this.detailRand(0, Math.PI), width = rimRadius * 0.46, shift = this.detailRand(-0.12, 0.12);
+      const across = (u, v) => [Math.cos(yaw) * u + Math.sin(yaw) * v, -Math.sin(yaw) * u + Math.cos(yaw) * v];
+      for (let k = 0; k < 4; k++) {
+        const v = (k - 1.5) * width + shift, [x, z] = across(0, v);
+        const length = 2 * Math.sqrt(Math.max(0.01, (rimRadius + 0.06) ** 2 - v * v));
+        b.add(boxG(), wood, { position: [x, top + 0.02, z], scale: [length, 0.04, width * 0.94], yaw, tint: this.detailTint(0.12) });
+      }
+      for (const u of [-0.45, 0.45]) {
+        const [x, z] = across(u * rimRadius, shift);
+        b.add(boxG(), wood, { position: [x, top + 0.06, z], scale: [0.09, 0.04, width * 3.5], yaw, tint: 0.75 });
+      }
+    } else {
+      const a = this.detailRand(0, Math.PI * 2), a2 = a + this.detailRand(0.5, 0.9);
+      addBucket(b, wood, new Vector3(Math.cos(a) * rimRadius, top - 0.02, Math.sin(a) * rimRadius), turnY(this.detailRand(0, 3)), 1, this.detailTint(0.1));
+      // A coil of rope: two stacked bands read as loops at this size.
+      for (const [radius, y] of [[0.13, 0.02], [0.1, 0.06]]) {
+        b.add(hoopG(), paint(), { position: [Math.cos(a2) * rimRadius, top + y - 0.01, Math.sin(a2) * rimRadius], scale: [radius, 0.045, radius], tint: tone(ROPE, y > 0.03 ? 1.1 : 0.9) });
+      }
+    }
+  }
+
+  /** Flagstone apron around the foot and a spare pail, sometimes knocked over. */
+  buildSurroundings(b, stone, wood, r) {
+    if (this.detailChance(0.55)) {
+      const n = Math.max(8, Math.round((2 * Math.PI * (r + 0.3)) / 0.62));
+      for (let k = 0; k < n; k++) {
+        const a = ((k + this.detailRand(0.4, 0.6)) / n) * Math.PI * 2, rr = r + this.detailRand(0.2, 0.26);
+        if (this.detailChance(0.15)) continue; // a missing flag
+        b.add(boxG(), stone, {
+          position: [Math.cos(a) * rr, 0.025, Math.sin(a) * rr], scale: [(2 * Math.PI * rr) / n * 0.88, 0.06, this.detailRand(0.28, 0.36)],
+          yaw: Math.PI / 2 - a + this.detailRand(-0.08, 0.08), tint: this.detailRand(0.66, 0.86), grime: true,
+        });
+      }
+    }
+    if (this.detailChance(0.45)) {
+      const a = this.detailRand(0, Math.PI * 2), yaw = this.detailRand(0, Math.PI * 2), tipped = this.detailChance(0.35);
+      const turn = tipped ? turnY(yaw).multiply(turnZ(Math.PI / 2)) : turnY(yaw);
+      addBucket(b, wood, new Vector3(Math.cos(a) * (r + 0.6), tipped ? 0.115 : 0, Math.sin(a) * (r + 0.6)), turn, 1, this.detailTint(0.12));
+    }
   }
 }
 
@@ -321,19 +655,12 @@ export class Signpost extends WorldModel {
   }
 }
 
-/** Linear RGB multiplier of a hex colour, for striping a white cloth material with tints. */
-const rgb = (hex) => { const c = new Color(hex); return [c.r, c.g, c.b]; };
 const CREAM = [1, 0.95, 0.84];
 /** Double-sided cloth sheet from a (rows x cols) grid of points. */
 const sheet = (rows, cols, at) => withBackFaces(trianglesGeometry(gridTriangles(rows, cols, at)));
-const fruitG = () => shared('settlement:fruit', () => new SphereGeometry(1, 7, 5));
-/** Add a temporary geometry and dispose it (MergeBuilder clones). */
-function once(b, g, mat, opts: any = {}) {
-  b.add(g, mat, opts);
-  g.dispose();
-}
-/** Thin rope between two points. */
-const rope = (b, a, c, t = 0.018) => beam(b, material(ROPE, true), a, c, t);
+const fruitG = ballG;
+/** Thin rope between two points (painted, so it merges with the other small parts). */
+const rope = (b, a, c, t = 0.018) => beam(b, paint(), a, c, t, { tint: tone(ROPE) });
 
 /**
  * Market stall: counter, four poles, striped cloth awning and crates of goods, open on +Z.
@@ -519,7 +846,9 @@ export class Tent extends WorldModel {
       const bz = -d / 2 + 0.02, fz = d / 2;
       once(b, withBackFaces(trianglesGeometry([[[-w / 2, 0, bz], [w / 2, 0, bz], [0, h, bz]]])), cloth, { tint: trim });
       b.add(boxG(), dark, { position: [0, 0.01, 0], scale: [w * 0.95, 0.02, d] });
-      once(b, trianglesGeometry([[[-w / 2 + 0.02, 0, bz + 0.03], [w / 2 - 0.02, 0, bz + 0.03], [0, h - 0.02, bz + 0.03]]]), dark);
+      // Dark inner face of the back gable. It joins the UV-less canvas sheets (tinted dark) rather than the `dark`
+      // group: that group holds boxes, which carry UVs, and mergeGeometries refuses mixed attribute sets.
+      once(b, withBackFaces(trianglesGeometry([[[-w / 2 + 0.02, 0, bz + 0.03], [w / 2 - 0.02, 0, bz + 0.03], [0, h - 0.02, bz + 0.03]]])), cloth, { tint: rgb(0x1c1510) });
       for (const s of [-1, 1]) {
         once(b, withBackFaces(trianglesGeometry([
           [[0, h, fz + 0.1], [s * w / 2, 0, fz + 0.1], [s * w * 0.36, h * 0.3, fz + 0.24]],
