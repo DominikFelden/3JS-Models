@@ -9,6 +9,7 @@ import {
   BlacksmithForge, BreadOven, GrainSack, Haystack, FlowerPlanter, QuenchBarrel, WaterTrough, Wheelbarrow,
   LampPost, WallSconce, WoodenGate, WheatPatch, VillageGroundTile, VILLAGE_GROUND_SURFACES,
   Mountain, Hill, Cliff, CaveEntrance, Pond, Waterfall, Crystal, IceSpire, Well, Windmill, Watchtower, Bridge, Fence, Signpost, MarketStall, Tent, Mine, WizardTower, Temple, Obelisk, Portal, Ruins, Gravestone, Shrine, Pyramid, Campfire, Torch, Lantern, Chest, Barrel, Crate, Banner, Cart, Anvil, Table, Chair, Bed, Mushroom, GiantMushroom, Cactus, PalmTree, Stump, Log, Reeds, Pumpkin, Rowboat, Ship,
+  PalisadeWall, PalisadeGate, LogStore,
 } from './index.ts';
 
 /** Tree controls shown in the viewer's parameter modal (`key` = model option). Colours default to `null`: the picked texture's own colours. */
@@ -138,6 +139,7 @@ const unsorted = [
   { name: 'Tent', create: (o) => new Tent(base(o)) },
   { name: 'Mine', create: (o) => new Mine(base(o)) },
   { name: 'Temple', create: (o) => new Temple(base(o)) },
+  { name: 'Wizard Tower', create: (o) => new WizardTower(base(o)) },
   { name: 'Obelisk', create: (o) => new Obelisk(base(o)) },
   { name: 'Portal', create: (o) => new Portal(base(o)) },
   { name: 'Ruins', create: (o) => new Ruins(base(o)) },
@@ -179,6 +181,17 @@ const unsorted = [
     create: (o) => new WoodenGate({ ...base(o), open: o.pose === 'open' }),
   },
   { name: 'Wheat Patch', create: (o) => new WheatPatch(base(o)) },
+  {
+    name: 'Palisade Wall',
+    params: [{ key: 'length', label: 'Length', type: 'range', min: 2, max: 10, step: 0.5, value: 4 }],
+    create: (o) => new PalisadeWall({ ...base(o), length: o.length }),
+  },
+  {
+    name: 'Palisade Gate',
+    params: [{ key: 'pose', label: 'Gate', type: 'select', value: 'shut', options: [['shut', 'Shut'], ['open', 'Open']] }],
+    create: (o) => new PalisadeGate({ ...base(o), open: o.pose === 'open' }),
+  },
+  { name: 'Log Store', create: (o) => new LogStore(base(o)) },
   {
     name: 'Village Ground Tile',
     params: [{ key: 'surface', label: 'Surface', type: 'select', value: 'dirt', options: VILLAGE_GROUND_SURFACES.map((kind) => [kind, kind[0].toUpperCase() + kind.slice(1)]) }],

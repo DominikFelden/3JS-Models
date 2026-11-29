@@ -32,5 +32,7 @@ export {
   BlacksmithForge, BreadOven, GrainSack, Haystack, FlowerPlanter, QuenchBarrel, WaterTrough,
   Wheelbarrow, LampPost, WallSconce, WoodenGate, WheatPatch, VillageGroundTile, VILLAGE_GROUND_SURFACES,
 } from './models/MedievalProps.ts';
+export { PalisadeWall, PalisadeGate, LogStore } from './models/HomesteadStructures.ts';
+export type { PalisadeWallOptions, PalisadeGateOptions, LogStoreOptions } from './models/HomesteadStructures.ts';
 export type { MedievalOptions } from './models/medievalParts.ts';
 export { setToonShading, resetToonShading, toonSettings, TOON_UNIFORMS, ToonOutlines } from './toon/index.ts';

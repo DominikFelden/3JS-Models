@@ -203,6 +203,7 @@ export class MergeBuilder {
  * No physics is implemented here.
  */
 export class WorldModel extends Group {
+  declare _detailRandom: any;
   declare _doors: any;
   declare _ownVariants: any;
   declare _ownedGeometries: any;
@@ -220,6 +221,7 @@ export class WorldModel extends Group {
     this.seed = (options.seed ?? Math.floor(Math.random() * 4294967296)) >>> 0;
     this.random = mulberry32(this.seed); // per-instance PRNG, call as this.random()
     this._pickRandom = mulberry32(this.seed ^ 0x7e57ed); // texture picks, so they never change a model's shape
+    this._detailRandom = mulberry32(this.seed ^ 0xde7a115); // decorations, see detailRand()
     this._variants = {};          // texture kind -> picked variant
     this._ownVariants = {};       // same, drawn from per-kind streams (see ownVariant)
     this._shapes = [];            // collision shapes in model-local space
@@ -245,6 +247,45 @@ export class WorldModel extends Group {
    */
   skip(n = 1) {
     for (let i = 0; i < n; i++) this.random();
+  }
+
+  /**
+   * Random float in [min, max) from the model's *detail* stream: a second
+   * PRNG seeded from the same seed. Decorations added after a model was first
+   * released (trims, flower boxes, banners, extra planks, ...) draw from here.
+   * That never moves `this.random()`, so a stored seed keeps building the same
+   * base shape and colliders, while the new details still vary per seed and
+   * repeat exactly for the same seed.
+   */
+  detailRand(min = 0, max = 1) {
+    return min + (max - min) * this._detailRandom();
+  }
+
+  /** True with probability `p`, from the detail stream (see `detailRand`). */
+  detailChance(p) {
+    return this._detailRandom() < p;
+  }
+
+  /** Integer in [min, max], both inclusive, from the detail stream. */
+  detailInt(min, max) {
+    return min + Math.floor(this._detailRandom() * (max - min + 1));
+  }
+
+  /** One entry of `list`, picked from the detail stream. */
+  detailPick(list) {
+    return list[Math.floor(this._detailRandom() * list.length)];
+  }
+
+  /**
+   * Per-part colour variation for `MergeBuilder.add({ tint })`: an [r, g, b]
+   * multiplier near 1 (brightness ± `spread` plus a slight warm/cool shift),
+   * from the detail stream. Tints are baked into vertex colours, so unlike a
+   * new material colour they cost no extra material or draw call.
+   */
+  detailTint(spread = 0.1) {
+    const brightness = 1 + this.detailRand(-spread, spread);
+    const warmth = this.detailRand(-spread, spread) * 0.4;
+    return [brightness * (1 + warmth), brightness, brightness * (1 - warmth)];
   }
 
   /** Clamp an integer option into [min, max]; non-numbers give `fallback`. */
@@ -389,19 +430,51 @@ export class WorldModel extends Group {
    * `position` is the centre of the window on the wall surface.
    * opts: arched (round top, for castles), shutters (colour), sill (colour),
    * glassDoor (tall double door: no sill, `position` is its centre).
+   * Style options (picked from the seed when omitted, the same for every
+   * window of a model): glazing 'cross' | 'lattice' (leaded diamonds) | 'grid',
+   * header 'stone' | 'timber' | 'plain' | 'none' (lintel, keystone or arch
+   * stones above the frame), flowerBox (true / false), plain (true: only the
+   * bare frame, glass, sill and shutters).
    * About a quarter of the windows are lit warmly (random per window).
    */
   addWindow(builder, position, yaw, width = 0.6, height = 0.8, opts: any = {}) {
-    const { arched = false, shutters = null, glassDoor = false } = opts;
+    const { arched = false, shutters = null, glassDoor = false, plain = false } = opts;
     const box = shared('window:box', () => new BoxGeometry(1, 1, 1));
     const disc = shared('window:disc', () => {
       const g = new CylinderGeometry(1, 1, 1, 10);
       g.rotateX(Math.PI / 2); // axis along Z
       return g;
     });
-    const lit = this.random() < 0.25;
+    // Cheap decoration shapes, built once and shared with addDoor (same cache keys).
+    const quad = shared('opening:quad', () => {
+      const g = new BoxGeometry(1, 1, 0);
+      g.setIndex(Array.from(g.index.array).slice(24, 30)); // only the +Z face: a flat square facing out (2 triangles)
+      g.clearGroups();
+      return g.toNonIndexed();
+    });
+    const slab = shared('opening:slab', () => {
+      const g = new BoxGeometry(1, 1, 1);
+      g.setIndex(Array.from(g.index.array).slice(0, 30)); // no -Z face: a block set against the wall (10 triangles)
+      g.clearGroups();
+      return g.toNonIndexed();
+    });
+    // Open 4-sided pyramid standing on its base: leaf tufts (4 triangles).
+    const spike = shared('opening:spike', () => new CylinderGeometry(0, 0.5, 1, 4, 1, true).translate(0, 0.5, 0));
+    // The same pyramid lying with its tip pointing out of the wall: blossoms, studs (4 triangles).
+    const stud = shared('opening:stud', () => new CylinderGeometry(0, 0.5, 1, 4, 1, true).translate(0, 0.5, 0).rotateX(Math.PI / 2));
+    // One stone of a 7-stone round arch, centred on the top: a flattened cone segment between
+    // radius 0.6 and 1 facing +Z (2 triangles). Rolled around Z it gives the other stones.
+    const wedge = shared('opening:wedge', () => {
+      const span = (Math.PI / 7) * 0.9;
+      return new CylinderGeometry(0.6, 1, 1, 1, 1, true, Math.PI - span / 2, span).rotateX(Math.PI / 2).scale(1, 1, 0.001);
+    });
+    // Flat half ring (hood moulding over a round head), radius 0.85 to 1 (16 triangles).
+    const band = shared('opening:band', () => new CylinderGeometry(0.85, 1, 1, 8, 1, true, Math.PI / 2, Math.PI).rotateX(Math.PI / 2).scale(1, 1, 0.001));
+
+    const lit = this.random() < 0.25; // the only base-stream draw: the decorations below never move it
     const wood = this.ownSurface('planks', 0x4a3322);
-    const sill = this.ownSurface('stone', opts.sill ?? 0xa9a49a);
+    const sillColor = typeof opts.sill === 'number' ? opts.sill : 0xa9a49a;
+    const sill = this.ownSurface('stone', sillColor);
     const glass = lit
       ? this.ownSurface('lamp', null, { roughness: 0.4, glow: 0.8 })
       : this.ownSurface('glass', null, { roughness: 0.15, metalness: 0.3, glow: 0.35 });
@@ -409,54 +482,324 @@ export class WorldModel extends Group {
     // Rectangular part; the arch (if any) replaces the top `r` of the height.
     const rh = arched ? height - r : height;
     const yc = position[1] - (arched ? r / 2 : 0);
+    const yb = position[1] - height / 2, ya = yb + rh; // bottom of the glass, top of its rectangle (= arch centre)
     const F = (g, m, u, y, n, sx, sy, sz) => this._facePart(builder, g, m, position, yaw, [u, y, n], [sx, sy, sz]);
+    // Like F, plus `turn` (around the vertical, for a shutter standing ajar), `roll` (within the
+    // wall plane, for diagonals) and a vertex `tint` (colour variety without extra materials).
+    const zAxis = new Vector3(0, 0, 1);
+    const put = (g, m, u, y, n, sx, sy, sz, { turn = 0, roll = 0, tint = 1 }: any = {}) => {
+      const quaternion = new Quaternion().setFromAxisAngle(_yAxis, yaw + turn);
+      if (roll) quaternion.multiply(new Quaternion().setFromAxisAngle(zAxis, roll));
+      const at = [position[0] + Math.cos(yaw) * u + Math.sin(yaw) * n, y, position[2] - Math.sin(yaw) * u + Math.cos(yaw) * n];
+      builder.add(g, m, { position: at, scale: [sx, sy, sz], quaternion, tint, uv: 'face' });
+    };
+
+    // Styles come from small private streams derived from the seed (like `ownVariant`), never from
+    // `this.random()` or the model's detail stream, so they moved no other part of any building:
+    //  - the trim family: one draw shared with addDoor, so window and door heads match;
+    //  - `look`: the rest of the building-wide style, re-created on every call, so all windows of
+    //    a model share it;
+    //  - `own`: this window's own variation, keyed by its index on the model.
+    const trim = ['stone', 'stone', 'timber', 'timber', 'plain'][Math.floor(mulberry32((this.seed ^ 0x7a1e5eed) >>> 0)() * 5)];
+    const look = mulberry32((this.seed ^ 0x3c6ef372) >>> 0);
+    const glazingRoll = look(), shutterRoll = look(), flowerRoll = look(), ajarRoll = look(), keyRoll = look(), kickRoll = look();
+    const own = mulberry32((this.seed ^ Math.imul(this._windows.length + 1, 0x9e3779b1) ^ 0x5bd1e995) >>> 0);
+    const stoneTint = 0.9 + own() * 0.2, ajarPick = own(), ajarAngle = 0.35 + own() * 0.55;
+    const flowerPick = own(), bloomA = own(), bloomB = own(), growth = own();
+
+    const glazings = glassDoor ? ['cross', 'grid', 'lattice'] : ['cross', 'lattice', 'lattice', 'grid'];
+    const glazing = plain ? 'cross' : opts.glazing ?? glazings[Math.floor(glazingRoll * glazings.length)];
+    const header = plain ? 'none' : opts.header ?? trim;
+    // Some buildings never have flower boxes, the others on a share of their windows.
+    const flowerChance = [0, 0, 0.4, 0.75][Math.floor(flowerRoll * 4)];
+    const flowerBox = !plain && !glassDoor && (opts.flowerBox ?? (!arched && flowerPick < flowerChance));
 
     F(box, wood, 0, yc, 0.06, width + fw * 2, rh + fw * 2, 0.12);          // frame, front at 0.12
     F(box, glass, 0, yc, 0.065, width, rh, 0.12);                          // glass, front at 0.125 (just proud of the frame)
     if (arched) {
-      const ya = position[1] + height / 2 - r;
       F(disc, wood, 0, ya, 0.06, r + fw, r + fw, 0.12);
       F(disc, glass, 0, ya, 0.065, r, r, 0.12);
     }
-    F(box, wood, 0, position[1], 0.065, 0.035, height, 0.13);             // vertical mullion
-    F(box, wood, 0, position[1] - height * (glassDoor ? -0.25 : 0.1), 0.065, width, 0.035, 0.13); // transom
-    if (!glassDoor) F(box, sill, 0, position[1] - height / 2 - 0.05, 0.1, width + 0.3, 0.07, 0.2);
+
+    // Glazing bars. Thin ones are single quads just in front of the glass, in the frame wood
+    // darkened by the tint (lead / iron), so they cost no extra draw call.
+    const leadTint = 0.35;
+    if (glazing === 'cross' || glazing === 'grid') F(box, wood, 0, position[1], 0.065, 0.035, height, 0.13); // vertical mullion
+    if (glazing === 'cross') F(box, wood, 0, position[1] - height * (glassDoor ? -0.25 : 0.1), 0.065, width, 0.035, 0.13); // transom
+    if (glazing === 'grid') {
+      const rows = Math.max(2, Math.round(rh / 0.26));
+      for (let i = 1; i < rows || (arched && i === rows); i++) put(quad, wood, 0, yb + (rh * i) / rows, 0.128, width, 0.022, 1);
+    }
+    if (glazing === 'lattice') {
+      // Leaded diamond panes: two mirrored families of diagonal cames, clipped to the glass
+      // rectangle. Came i of family `dir` is the line v = mid + i * rise + dir * slope * u
+      // (v measured up from the bottom of the glass).
+      const across = Math.max(2, Math.round(width / 0.2)), slope = 1.4;
+      const rise = (width / across) * slope;                     // height of one diamond
+      const reach = Math.floor((rh / 2 + slope * r) / rise);
+      for (const dir of [1, -1]) for (let i = -reach; i <= reach; i++) {
+        const c = rh / 2 + i * rise;
+        const ua = -c / (dir * slope), ub = (rh - c) / (dir * slope);
+        const u0 = Math.max(-r, Math.min(ua, ub)), u1 = Math.min(r, Math.max(ua, ub));
+        if (u1 - u0 < 0.03) continue;
+        const v0 = c + dir * slope * u0, v1 = c + dir * slope * u1;
+        put(quad, wood, (u0 + u1) / 2, yb + (v0 + v1) / 2, 0.128, Math.hypot(u1 - u0, v1 - v0), 0.014, 1, { roll: Math.atan2(v1 - v0, u1 - u0), tint: leadTint });
+      }
+      if (arched) {
+        // The round head gets a bar on the springing line and a fan of three spokes.
+        put(quad, wood, 0, ya, 0.128, width, 0.02, 1, { tint: leadTint });
+        for (const angle of [Math.PI / 4, Math.PI / 2, (3 * Math.PI) / 4]) {
+          put(quad, wood, Math.cos(angle) * r * 0.48, ya + Math.sin(angle) * r * 0.48, 0.128, r * 0.92, 0.016, 1, { roll: angle, tint: leadTint });
+        }
+      }
+    }
+    // Glass doors: lower wooden kick panels on some buildings (French doors).
+    if (glassDoor && !plain && kickRoll < 0.5) put(slab, wood, 0, yb + rh * 0.14, 0.127, width, rh * 0.28, 0.01, { tint: 0.95 });
+    if (!glassDoor) F(box, sill, 0, yb - 0.05, 0.1, width + 0.3, 0.07, 0.2);
+
+    // Head above the frame, embedded ~4 cm into the wall so it also meets curved walls.
+    if (header !== 'none' && !arched) {
+      const span = width + fw * 2, top = ya + fw;
+      if (header === 'stone') {
+        put(slab, sill, 0, top + 0.07, 0.03, span + 0.16, 0.14, 0.14, { tint: stoneTint });        // lintel
+        if (keyRoll < 0.5 && !flowerBox) put(slab, sill, 0, top + 0.08, 0.045, 0.13, 0.19, 0.17, { tint: stoneTint * 0.92 }); // keystone
+      } else if (header === 'timber') {
+        put(slab, wood, 0, top + 0.065, 0.035, span + 0.3, 0.13, 0.15, { tint: 0.72 });              // header beam
+        for (const side of [-1, 1]) put(quad, wood, side * (span / 2 + 0.08), top + 0.065, 0.113, 0.035, 0.035, 1, { tint: 0.4 }); // pegs
+      } else put(slab, wood, 0, top + 0.025, 0.08, span + 0.08, 0.05, 0.16, { tint: 0.9 });          // drip cap
+    } else if (header !== 'none') {
+      // Round heads: a ring of arch stones (wide windows), a hood moulding or just a keystone.
+      const inner = r + fw, outer = inner + Math.min(0.16, 0.06 + width * 0.18);
+      if (header === 'stone' && width >= 0.35) {
+        for (let i = 0; i < 7; i++) {
+          if (i !== 3) put(wedge, sill, 0, ya, 0.02, outer, outer, 1, { roll: ((i - 3) * Math.PI) / 7, tint: stoneTint * (0.88 + ((i * 3) % 5) * 0.06) });
+        }
+      } else if (header === 'plain') put(band, sill, 0, ya, 0.02, inner + 0.08, inner + 0.08, 1, { tint: stoneTint });
+      if (header !== 'plain') {
+        const low = ya + inner - 0.05, high = ya + outer + 0.03;
+        put(slab, sill, 0, (low + high) / 2, 0.035, Math.max(0.09, width * 0.24), high - low, 0.15, { tint: stoneTint * 0.92 });
+      }
+    }
+
     if (shutters) {
-      const sm = this.ownSurface('planks', shutters), sw = width * 0.5;
-      for (const side of [-1, 1]) F(box, sm, side * (width / 2 + fw + sw / 2), yc, 0.05, sw, rh + fw * 2, 0.08);
+      const sm = this.ownSurface('planks', shutters), sw = width * 0.5, sh = rh + fw * 2;
+      const shutterStyle = plain ? 'none' : ['planked', 'braced', 'louvred', 'cutout'][Math.floor(shutterRoll * 4)];
+      // On some buildings one shutter here and there stands ajar, swung out around its hinge.
+      const ajarSide = !plain && ajarRoll < 0.6 && ajarPick < 0.3 ? (ajarPick < 0.15 ? -1 : 1) : 0;
+      for (const side of [-1, 1]) {
+        const angle = side === ajarSide ? ajarAngle : 0;
+        const cos = Math.cos(angle), sin = Math.sin(angle), hinge = side * (width / 2 + fw);
+        // Shutter frame: s along the shutter from its hinge, d in front of its middle plane.
+        const S = (g, s, y, d, sx, sy, sz, roll = 0, tint = 1) => put(g, sm, hinge + side * (s * cos - d * sin), y, 0.05 + s * sin + d * cos, sx, sy, sz, { turn: -side * angle, roll: side * roll, tint });
+        S(box, sw / 2, yc, 0, sw, sh, 0.08);
+        if (shutterStyle === 'planked') {
+          for (const k of [1 / 3, 2 / 3]) S(quad, sw * k, yc, 0.043, 0.012, sh - 0.06, 1, 0, 0.55);
+        } else if (shutterStyle === 'braced') {
+          // Two battens and a diagonal brace rising away from the hinge.
+          for (const k of [-0.3, 0.3]) S(quad, sw / 2, yc + sh * k, 0.043, sw * 0.86, 0.065, 1, 0, 0.78);
+          S(quad, sw / 2, yc, 0.046, Math.hypot(sw * 0.6, sh * 0.5), 0.055, 1, Math.atan2(sh * 0.5, sw * 0.6), 0.7);
+        } else if (shutterStyle === 'louvred') {
+          for (let k = 1; k <= 3; k++) S(quad, sw / 2, yc - sh / 2 + (sh * k) / 4, 0.043, sw - 0.04, 0.02, 1, 0, 0.5);
+        } else if (shutterStyle === 'cutout') {
+          S(quad, sw / 2, yc + sh * 0.24, 0.043, Math.min(0.08, sw * 0.3), Math.min(0.08, sw * 0.3), 1, Math.PI / 4, 0.2); // diamond cutout
+          S(quad, sw / 2, yc - sh * 0.3, 0.043, sw * 0.86, 0.06, 1, 0, 0.78);                                        // batten
+        }
+      }
+    }
+
+    if (flowerBox) {
+      // A planter hung under the sill, with leaf tufts and blossoms in front of it. The plants
+      // use the sill's stone material, recoloured by the vertex tint (wanted colour / sill
+      // colour, in linear RGB), so a flower box costs no extra material or draw call.
+      const linear = (hex) => [16, 8, 0].map((shift) => {
+        const c = ((hex >> shift) & 255) / 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      const sillLinear = linear(sillColor);
+      const paint = (hex) => linear(hex).map((c, i) => Math.min(3, c / Math.max(0.03, sillLinear[i])));
+      const flowers = [0xd9434f, 0xe98fb5, 0xf2c94c, 0xf5f1e6, 0x9372cf, 0xe8833a];
+      const blossoms = [paint(flowers[Math.floor(bloomA * flowers.length)]), paint(flowers[Math.floor(bloomB * flowers.length)])];
+      const leaves = paint(0x3b6428), top = yb - 0.085; // underside of the sill = top of the planter
+      put(slab, shutters ? this.ownSurface('planks', shutters) : wood, 0, top - 0.07, 0.15, width + 0.12, 0.14, 0.26, { tint: 0.85 + flowerPick * 0.3 });
+      // A low leafy mound along the box, two taller tufts leaning out at the ends, and four
+      // blossoms: pyramids pointing at the viewer (a diamond of four shaded facets, like petals).
+      put(spike, sill, 0, top, 0.235, width + 0.02, 0.13, 0.1, { tint: leaves });
+      for (const side of [-1, 1]) {
+        const tall = 0.15 + ((growth * 7 + side * 0.37 + 1) % 1) * 0.08;
+        put(spike, sill, side * width * 0.32, top, 0.245, 0.13, tall, 0.09, { roll: -side * 0.3, tint: leaves.map((c) => c * 0.85) });
+      }
+      for (let k = 0; k < 4; k++) {
+        const u = (k - 1.5) * width * 0.25, lift = 0.06 + ((growth * 5 + k * 0.31) % 1) * 0.07;
+        put(stud, sill, u, top + lift, 0.265, 0.095, 0.095, 0.04, { tint: blossoms[k % 2] });
+      }
     }
     this._windows.push({ position: [...position], yaw, width, height });
   }
 
   /**
    * Door on a wall face, `position` = centre of the door foot on
-   * the wall surface. Planked leaf with iron straps and a handle, a framing
+   * the wall surface. Planked leaf with iron fittings, a framing
    * surround, a collidable stone step, and an optional round top.
+   * opts: arched, frame (surround colour), wood (leaf colour). Style options
+   * (picked from the seed when omitted, the same for every door of a model):
+   * style 'strap' | 'ledged' | 'studded' | 'grille' | 'panelled',
+   * header 'stone' | 'timber' | 'plain' | 'none' (matches the windows' heads
+   * by default), plain (true: the bare leaf with two straps and a handle).
    */
   addDoor(builder, position, yaw, width = 0.8, height = 1.5, opts: any = {}) {
-    const { arched = false, frame = 0x8a857b, wood = 0x5a3b22 } = opts;
+    const { arched = false, frame = 0x8a857b, wood = 0x5a3b22, plain = false } = opts;
     const box = shared('window:box', () => new BoxGeometry(1, 1, 1));
     const disc = shared('window:disc', () => {
       const g = new CylinderGeometry(1, 1, 1, 10);
       g.rotateX(Math.PI / 2);
       return g;
     });
+    // Decoration shapes shared with addWindow (same cache keys and factories).
+    const quad = shared('opening:quad', () => {
+      const g = new BoxGeometry(1, 1, 0);
+      g.setIndex(Array.from(g.index.array).slice(24, 30)); // only the +Z face (2 triangles)
+      g.clearGroups();
+      return g.toNonIndexed();
+    });
+    const slab = shared('opening:slab', () => {
+      const g = new BoxGeometry(1, 1, 1);
+      g.setIndex(Array.from(g.index.array).slice(0, 30)); // no -Z face (10 triangles)
+      g.clearGroups();
+      return g.toNonIndexed();
+    });
+    const wedge = shared('opening:wedge', () => {
+      const span = (Math.PI / 7) * 0.9;
+      return new CylinderGeometry(0.6, 1, 1, 1, 1, true, Math.PI - span / 2, span).rotateX(Math.PI / 2).scale(1, 1, 0.001);
+    });
+    // Rivet / stud: open 4-sided pyramid with its base on the leaf and its tip pointing out (4 triangles).
+    const stud = shared('opening:stud', () => new CylinderGeometry(0, 0.5, 1, 4, 1, true).translate(0, 0.5, 0).rotateX(Math.PI / 2));
+    // Ring pull: flat hexagonal ring facing out (12 triangles).
+    const ring = shared('opening:ring', () => new CylinderGeometry(0.72, 1, 1, 6, 1, true).rotateX(Math.PI / 2).scale(1, 1, 0.001));
+
     const leaf = this.ownSurface('planks', wood), dark = material(0x25211e, true), surround = this.ownSurface('stone', frame);
     const r = width / 2, fw = 0.12;
     const rh = arched ? height - r : height;
-    const y0 = position[1];
+    const y0 = position[1], ya = y0 + rh; // door foot, top of the rectangular part (= arch centre)
     const F = (g, m, u, y, n, sx, sy, sz) => this._facePart(builder, g, m, position, yaw, [u, y, n], [sx, sy, sz]);
+    // Like F, plus `roll` within the wall plane (diagonals) and a vertex `tint` (see addWindow).
+    const zAxis = new Vector3(0, 0, 1);
+    const put = (g, m, u, y, n, sx, sy, sz, { roll = 0, tint = 1 }: any = {}) => {
+      const quaternion = new Quaternion().setFromAxisAngle(_yAxis, yaw);
+      if (roll) quaternion.multiply(new Quaternion().setFromAxisAngle(zAxis, roll));
+      const at = [position[0] + Math.cos(yaw) * u + Math.sin(yaw) * n, y, position[2] - Math.sin(yaw) * u + Math.cos(yaw) * n];
+      builder.add(g, m, { position: at, scale: [sx, sy, sz], quaternion, tint, uv: 'face' });
+    };
 
     F(box, surround, 0, y0 + rh / 2, 0.07, width + fw * 2, rh + fw, 0.14);
     F(box, leaf, 0, y0 + rh / 2, 0.08, width, rh, 0.14);      // leaf, front at 0.15 (proud of the surround)
     if (arched) {
-      const ya = y0 + height - r;
       F(disc, surround, 0, ya, 0.07, r + fw, r + fw, 0.14);
       F(disc, leaf, 0, ya, 0.08, r, r, 0.14);
     }
-    for (let i = -1; i <= 1; i += 2) F(box, dark, i * width * 0.17, y0 + rh / 2, 0.09, 0.02, rh, 0.14); // plank gaps
-    for (const f of [0.2, 0.75]) F(box, dark, 0, y0 + rh * f, 0.165, width, 0.07, 0.04); // iron straps
-    F(box, dark, width * 0.32, y0 + height * 0.45, 0.19, 0.07, 0.07, 0.06);           // handle
+
+    if (plain) {
+      for (let i = -1; i <= 1; i += 2) F(box, dark, i * width * 0.17, y0 + rh / 2, 0.09, 0.02, rh, 0.14); // plank gaps
+      for (const f of [0.2, 0.75]) F(box, dark, 0, y0 + rh * f, 0.165, width, 0.07, 0.04); // iron straps
+      F(box, dark, width * 0.32, y0 + height * 0.45, 0.19, 0.07, 0.07, 0.06);           // handle
+    } else {
+      // Private seed-derived streams as in addWindow: the trim family (same draw as the windows,
+      // so heads match), the building-wide door look, and this door's own variation.
+      const trim = ['stone', 'stone', 'timber', 'timber', 'plain'][Math.floor(mulberry32((this.seed ^ 0x7a1e5eed) >>> 0)() * 5)];
+      const look = mulberry32((this.seed ^ 0xa54ff53a) >>> 0);
+      const styleRoll = look(), keyRoll = look();
+      const own = mulberry32((this.seed ^ Math.imul(this._doors.length + 1, 0x85ebca6b) ^ 0x27d4eb2f) >>> 0);
+      const hinge = own() < 0.5 ? -1 : 1, knockerPick = own(), stoneTint = 0.9 + own() * 0.2;
+      const styles = arched ? ['strap', 'strap', 'studded', 'ledged', 'grille'] : ['strap', 'ledged', 'studded', 'grille', 'panelled'];
+      const style = opts.style ?? styles[Math.floor(styleRoll * styles.length)];
+      const header = opts.header ?? trim;
+      const latchU = -hinge * (r - 0.12); // handles sit on the side away from the hinges
+
+      // Board seams (thin dark quads on the leaf), running up into the round head if there is one.
+      if (style !== 'panelled') {
+        const planks = Math.max(3, Math.round(width / 0.18));
+        for (let i = 1; i < planks; i++) {
+          const u = -r + (width * i) / planks;
+          const top = rh + (arched ? Math.sqrt(Math.max(0, (r * 0.94) ** 2 - u * u)) : 0);
+          put(quad, dark, u, y0 + top / 2, 0.153, 0.014, top, 1);
+        }
+      }
+      // Iron strap hinge from the hinge edge across most of the leaf: spear tip and two nail heads.
+      const strap = (f, nails = true) => {
+        const y = y0 + rh * f, length = width * 0.72;
+        put(slab, dark, hinge * (r - length / 2), y, 0.156, length, 0.055, 0.012);
+        put(quad, dark, hinge * (r - length), y, 0.164, 0.075, 0.075, 1, { roll: Math.PI / 4 });
+        if (nails) for (const k of [0.2, 0.55]) put(quad, surround, hinge * (r - length * k), y, 0.165, 0.022, 0.022, 1, { tint: 0.55 });
+      };
+      // Ring pull (or knocker) hanging from a pyramid boss.
+      const ringPull = (u, y) => {
+        put(stud, dark, u, y, 0.15, 0.06, 0.06, 0.035, { roll: Math.PI / 4 });
+        put(ring, dark, u, y - 0.06, 0.158, 0.06, 0.06, 1);
+      };
+
+      if (style === 'strap') {
+        for (const f of height > 1.9 ? [0.15, 0.5, 0.85] : [0.2, 0.75]) strap(f);
+        if (knockerPick < 0.35) ringPull(0, y0 + rh * 0.66);
+        else ringPull(latchU, y0 + rh * 0.47);
+      } else if (style === 'studded') {
+        for (const f of [0.18, 0.82]) strap(f, false);
+        for (const f of [0.4, 0.6]) for (const k of [-0.36, -0.12, 0.12, 0.36]) {
+          put(stud, dark, k * width, y0 + rh * f, 0.15, 0.065, 0.065, 0.035, { roll: Math.PI / 4 });
+        }
+        ringPull(latchU, y0 + rh * 0.5);
+      } else if (style === 'ledged') {
+        // Ledge-and-brace door: two battens and a diagonal brace whose low end is on the hinge side.
+        const low = y0 + rh * 0.2, high = y0 + rh * 0.78;
+        for (const y of [low, high]) {
+          put(slab, leaf, 0, y, 0.165, width - 0.06, 0.11, 0.03, { tint: 0.8 });
+          for (const side of [-1, 1]) put(quad, surround, side * (r - 0.09), y, 0.183, 0.022, 0.022, 1, { tint: 0.55 }); // nails
+        }
+        const du = width - 0.26, dy = high - low - 0.11;
+        put(slab, leaf, 0, (low + high) / 2, 0.162, Math.hypot(du, dy), 0.1, 0.028, { roll: -hinge * Math.atan2(dy, du), tint: 0.72 });
+        put(slab, dark, latchU, y0 + rh * 0.5, 0.165, 0.03, 0.17, 0.03);               // grip
+        put(quad, dark, latchU + hinge * 0.06, y0 + rh * 0.5 + 0.11, 0.1515, 0.16, 0.025, 1); // latch bar
+      } else if (style === 'grille') {
+        for (const f of [0.15, 0.86]) strap(f);
+        // Small barred speaking window at eye height.
+        const gy = y0 + Math.min(rh * 0.64, 1.45);
+        put(slab, leaf, 0, gy, 0.16, 0.3, 0.24, 0.02, { tint: 0.7 });
+        put(quad, dark, 0, gy, 0.174, 0.2, 0.15, 1);
+        for (const k of [-1, 0, 1]) put(quad, surround, k * 0.055, gy, 0.177, 0.014, 0.15, 1, { tint: 0.6 });
+        ringPull(latchU, y0 + rh * 0.45);
+      } else {
+        // Panelled: four fielded panels between the stiles and rails (the leaf itself). Each is a
+        // dark quad (the bevel in shadow) with a lighter, slightly smaller field in front, which
+        // reads as a raised panel for 4 triangles. Then a knob and sometimes a knocker.
+        const pw = (width - 0.24) / 2;
+        for (const [f, tall] of [[0.27, 0.36], [0.72, 0.42]]) for (const side of [-1, 1]) {
+          const u = side * (pw / 2 + 0.04), y = y0 + rh * f, ph = rh * tall;
+          put(quad, leaf, u, y, 0.152, pw, ph, 1, { tint: 0.55 });
+          put(quad, leaf, u, y, 0.155, pw - 0.07, ph - 0.07, 1, { tint: 1.08 });
+        }
+        put(stud, dark, latchU, y0 + rh * 0.48, 0.15, 0.06, 0.06, 0.05, { roll: Math.PI / 4 });
+        if (knockerPick < 0.5) ringPull(0, y0 + rh * 0.6);
+      }
+
+      // Head over the surround, embedded ~4 cm into the wall.
+      if (header !== 'none' && !arched) {
+        const span = width + fw * 2, top = ya + fw / 2;
+        if (header === 'stone') {
+          put(slab, surround, 0, top + 0.085, 0.06, span + 0.16, 0.17, 0.2, { tint: stoneTint });          // lintel
+          if (keyRoll < 0.5) put(slab, surround, 0, top + 0.095, 0.075, 0.16, 0.23, 0.23, { tint: stoneTint * 0.92 }); // keystone
+        } else if (header === 'timber') {
+          put(slab, leaf, 0, top + 0.075, 0.06, span + 0.5, 0.15, 0.2, { tint: 0.68 });                     // beam
+          for (const side of [-1, 1]) put(quad, dark, side * (span / 2 + 0.13), top + 0.075, 0.163, 0.04, 0.04, 1); // pegs
+        } else put(slab, surround, 0, top + 0.03, 0.1, span + 0.12, 0.06, 0.22, { tint: stoneTint });          // drip moulding
+      } else if (header !== 'none') {
+        const inner = r + fw, outer = inner + 0.16;
+        if (header === 'stone') {
+          for (let i = 0; i < 7; i++) {
+            if (i !== 3) put(wedge, surround, 0, ya, 0.02, outer, outer, 1, { roll: ((i - 3) * Math.PI) / 7, tint: stoneTint * (0.88 + ((i * 3) % 5) * 0.06) });
+          }
+        }
+        const low = ya + inner - 0.06, high = ya + outer + 0.04;
+        put(slab, surround, 0, (low + high) / 2, 0.07, 0.17, high - low, 0.22, { tint: stoneTint * 0.92 }); // keystone
+      }
+    }
     F(box, surround, 0, y0 + 0.04, 0.2, width + 0.5, 0.08, 0.4);                        // step
     this.addShape('box', { size: [width + 0.5, 0.08, 0.4] },
       [position[0] + Math.sin(yaw) * 0.2, y0 + 0.04, position[2] + Math.cos(yaw) * 0.2],

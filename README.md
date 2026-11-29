@@ -59,6 +59,7 @@ In the viewer, enable **Preview impostor** and zoom out past **Distance** (25 wo
 | `Mushroom`, `GiantMushroom`, `Cactus`, `PalmTree`, `Stump`, `Log`, `Reeds`, `Pumpkin`, `Rowboat`, `Ship` | size options, `seed` | Flora and boats (`src/models/Flora.ts`) | per model |
 | `ThatchedCottage`, `TimberBarn`, `StiltedGranary`, `StoneChapel`, `VillageTavern`, `VillageGatehouse`, `Watermill` | `seed`, plus `clearance` (granary), `opening` (gatehouse), `paddles` (mill) | Static medieval village buildings | per model |
 | `BlacksmithForge`, `BreadOven`, `GrainSack`, `Haystack`, `FlowerPlanter`, `QuenchBarrel`, `WaterTrough`, `Wheelbarrow`, `LampPost`, `WallSconce`, `WoodenGate`, `WheatPatch`, `VillageGroundTile` | `seed`, plus style options below | Static medieval village props, crops and ground tiles | per model |
+| `PalisadeWall`, `PalisadeGate`, `LogStore` | `seed`, plus `length` (wall, gate), `open` (gate), `fill` (log store) | Static homestead structures (`src/models/HomesteadStructures.ts`) | per model |
 
 `Forest` (`src/Forest.js`) builds thousands of `LeafTree`s (or, with `treeType: 'stylized'`, `StylizedTree`s) cheaply enough to fly over on a phone. Only the nearest trees are real 3D trees; farther away the forest is an illusion, in tiers chosen per tree by its distance:
 
@@ -108,6 +109,8 @@ const copy = new Castle({ complexity: 5, seed: a.seed }); // identical to `a`
 ```
 The same seed with a different `complexity` gives a related-but-different model (the random numbers are consumed in a different order), so don't rely on that.
 
+Small decorations (window and door styles, flower boxes, iron fittings, wares, tints of repeated parts) draw from a second random stream derived from the same seed (`detailRand`, `detailChance`, `detailInt`, `detailPick`, `detailTint` in `WorldModel`). Adding decorations there leaves the shape and colliders that an existing seed builds unchanged.
+
 ### Trees
 | complexity | PineTree / OakTree |
 |---|---|
@@ -130,7 +133,7 @@ Branched trees grow somewhat taller and wider than the simple tree (up to ~7 uni
 Castles are deliberately asymmetric: wall corners are pushed outwards by random amounts (the front wall and gates stay on the `+Z` axis), towers differ in radius, height and style (conical roof or battlements), wall segments differ in height, and the keep has an off-centre door, a stair turret (`turret` collider) and a banner. Merlons have separate colliders so the gaps between them stay open. Hall sizes/positions, window placement and stone and roof colours are random too. The gates (at `x = 0` on the `+Z` side of both rings) are open below their lintels; halls keep clear of the path to the keep.
 
 ### Windows
-Houses and castles have windows: recessed glass in a wooden frame with a mullion, transom and sill (arched in castles, optional shutters on houses, about a quarter lit warmly). Doors have planks, iron straps, a surround and a collidable step (`doorstep`). They are part of the merged geometry. Window data is exposed in world space:
+Houses, castles and village buildings have windows: recessed glass in a wooden frame with a sill (arched in castles, optional shutters on houses, about a quarter lit warmly). Each model picks one style from its seed: cross, leaded lattice or grid glazing; a stone, timber or plain head (or none); and sometimes flower boxes. Doors have planks, iron fittings, a surround and a collidable step (`doorstep`), in a strap, ledged, studded, grille or panelled style. Pass `glazing`, `header`, `flowerBox` or `style` to `addWindow`/`addDoor` to choose one. They are part of the merged geometry. Window data is exposed in world space:
 ```js
 castle.getWindows(); // [{ position:[x,y,z], normal:[x,y,z], width, height }, ...]
 ```
@@ -155,6 +158,18 @@ scene.add(new VillageGroundTile({ seed: 42, surface: 'cobble', width: 2 }));
 ```
 
 `lit` toggles the look of `BlacksmithForge`, `LampPost` and `WallSconce` without adding a light. `filled` controls static water in `QuenchBarrel` and `WaterTrough`; the trough also takes `length`. `FlowerPlanter` takes `flowers`, `WheatPatch` takes `stalks`, and `WoodenGate` takes `width`. `VillageGroundTile` accepts `'dirt'`, `'grass'` or `'cobble'` and has an exact square footprint for grid placement.
+
+### Homestead
+
+Original procedural structures for a survival homestead, inspired by the theme of [Polyfork's Chronos Hearth kit](https://github.com/lucas-martinic/polyfork-catalog). No Polyfork files are used. The outside of a palisade faces `+Z`.
+
+```js
+scene.add(new PalisadeWall({ seed: 7, length: 6 }));              // log segment, ends line up along X
+scene.add(new PalisadeGate({ seed: 7, open: true, length: 8 }));  // counterweight gate, leaf raised
+scene.add(new LogStore({ seed: 7, fill: 0.5, position: [6, 0, 0] }));
+```
+
+`PalisadeWall` segments are `length` long (2-10 m) and line up end to end along X for any seed. `PalisadeGate` exposes `passage: { width, height, open }`; when `open`, the passage is free of meshes and colliders up to `height`. `LogStore` is a shed, gable roof or open rack; `fill` (0-1) sets the stack height, exposed as `stack: { fill, top }`.
 
 ### Cleaning up
 Trees, houses and castles own merged geometries (shared unit geometries are never freed). Call `model.dispose()` when you permanently remove one, e.g. when the viewer rebuilds a model. Not calling it only leaks memory; it never breaks rendering. Textures and their materials are shared by all models and are not freed by `dispose()`; call `disposeTextures()` when a whole world is discarded.
