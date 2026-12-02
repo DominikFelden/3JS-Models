@@ -287,7 +287,11 @@ Sizes include the model's and ancestors' uniform scale. Call `getColliders()` ag
 
 `StylizedTree` uses separate cylinders for the trunk and branches and one small convex hull per opaque blob instead of a single `crown` collider. Leaf cards are visual only. Filter by `trunk` for trunk-only collision, add `branch` for limbs, and include `foliage` if the clumps should collide. The other procedural tree models retain their `crown` proxies.
 
+Stylized tree shadows project the trunk/branches and a full-size, 20-triangle envelope per leaf clump using the scene's shadow-casting light. These invisible envelopes (`userData.shadowOnly`) approximate the crown without rendering individual leaves into shadow maps; they add no screen triangles or draw calls and are excluded from impostor baking. Forests instance them only at the nearest LOD when `shadows` is enabled. The visible foliage cores and leaf cards do not cast shadows.
+
 The temple exposes three `base` tiers at their actual tread heights. Its `roof` colliders follow the gable, the sloping tile panels, and the ridge; they don't fill the air above the eaves. The shrine uses several thin hulls to follow the curve of its roof. Windmill `sail` and `sail-spar` colliders follow `setSailAngle()` and `animate()`; read them again after rotating the sails.
+
+Windmill openings have tapered masonry reveals joined into the tower (`opening-masonry` hulls), and a supported `axle` and `bearing` connect the cap to the rotor outside the wall's footprint. Watchtower ladders climb outside the platform edge into an 80 cm railing opening, with handholds above the deck; `ladder-rail` and `ladder-rung` boxes expose their geometry.
 
 ## Adding a model
 1. Subclass `WorldModel` in `src/models/`, call `super(name, options)`.
