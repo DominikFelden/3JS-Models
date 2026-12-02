@@ -1,6 +1,7 @@
 // @ts-nocheck -- tests poke at untyped internals
 import { test } from 'node:test';
 import assert from 'node:assert';
+import { Vector3, Quaternion, Raycaster } from 'three';
 import { Well, Windmill, Watchtower, Bridge, Fence, Signpost, MarketStall, Tent, Mine } from '../src/models/Settlement.ts';
 
 const ALL = { Well, Windmill, Watchtower, Bridge, Fence, Signpost, MarketStall, Tent, Mine };
@@ -42,6 +43,63 @@ test('Windmill sails rotate via setSailAngle / animate', () => {
   assert.strictEqual(m.sails.rotation.z, 1);
   m.animate(0.5, 2);
   assert.ok(Math.abs(m.sails.rotation.z - 2) < 1e-9);
+});
+
+test('Windmill openings have continuous masonry into the tapered wall and a supported, clear rotor', () => {
+  for (const height of [4, 7, 12]) for (const seed of [1, 7, 18]) {
+    const mill = new Windmill({ height, seed, sails: 8 });
+    const colliders = mill.getColliders(), tags = mill.getColliderTags();
+    const tower = colliders[tags.indexOf('tower')];
+    const masonry = colliders.filter((_, index) => tags[index] === 'opening-masonry');
+    assert.equal(masonry.length, 3);
+    const openings = [...mill._doors, ...mill._windows];
+    masonry.forEach((mount, index) => {
+      const { yaw, position } = openings[index];
+      const outward = new Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+      for (const point of mount.points.slice(0, 2).concat(mount.points.slice(4, 6))) {
+        const radius = tower.radius * (1 - 0.35 * point[1] / tower.height);
+        assert.ok(Math.hypot(point[0], point[2]) < radius * Math.cos(Math.PI / 10), 'back corners penetrate every tower facet');
+      }
+      const ray = new Raycaster(new Vector3(...position).addScaledVector(outward, 0.002), outward.clone().negate(), 0, 0.01);
+      assert.ok(ray.intersectObjects(mill.children.filter((m) => m.isMesh)).length > 0, 'no air between the opening and masonry');
+    });
+    const axle = colliders[tags.indexOf('axle')];
+    assert.ok(axle.position[2] - axle.height / 2 < tower.radius * 0.65, 'axle begins inside the cap');
+    assert.ok(axle.position[2] + axle.height / 2 >= mill.sails.position.z - 1e-6, 'axle reaches the hub');
+    assert.ok(tags.includes('bearing'));
+    for (const angle of [0, Math.PI / 8, Math.PI / 2, Math.PI]) {
+      mill.setSailAngle(angle);
+      for (const collider of mill.getColliders().filter((_, index) => ['sail', 'sail-spar'].includes(tags[index]))) {
+        const half = new Vector3(...collider.size).multiplyScalar(0.5);
+        for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) {
+          const point = half.clone().multiply(new Vector3(x, y, z)).applyQuaternion(new Quaternion(...collider.quaternion)).add(new Vector3(...collider.position));
+          assert.ok(point.z > tower.radius + 0.4, 'rotating sails clear even the door step');
+          assert.ok(point.y > 0, 'blade tips clear the ground');
+        }
+      }
+    }
+    mill.dispose();
+  }
+});
+
+test('Watchtower ladder reaches the platform edge through an unobstructed railing gap', () => {
+  for (const stone of [false, true]) for (const height of [3, 6, 12]) {
+    const tower = new Watchtower({ seed: 7, height, stone });
+    const colliders = tower.getColliders(), tags = tower.getColliderTags();
+    const platform = colliders[tags.indexOf('platform')];
+    const deckEdge = platform.size[2] / 2;
+    const rails = colliders.filter((_, index) => tags[index] === 'ladder-rail');
+    assert.equal(rails.length, 2);
+    assert.ok(rails.every((rail) => rail.position[2] - rail.size[2] / 2 > deckEdge), 'ladder is outside the overhang');
+    assert.ok(rails.every((rail) => rail.position[1] + rail.size[1] / 2 > platform.position[1] + 0.8), 'handholds above deck');
+    const rungs = colliders.filter((_, index) => tags[index] === 'ladder-rung');
+    assert.ok(Math.abs(rungs.at(-1).position[1] - platform.position[1]) < 1e-6, 'last rung reaches deck height');
+    for (const rail of colliders.filter((_, index) => tags[index] === 'railing' || tags[index] === 'post')) {
+      if (rail.position[2] < deckEdge - 0.12) continue;
+      assert.ok(Math.abs(rail.position[0]) - rail.size[0] / 2 >= 0.4 - 1e-6, '80 cm opening above ladder');
+    }
+    tower.dispose();
+  }
 });
 
 test('Bridge length, Fence styles, Well roof, Mine frame', () => {

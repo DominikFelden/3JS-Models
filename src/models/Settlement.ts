@@ -420,19 +420,43 @@ export class Windmill extends WorldModel {
     // Taper is baked per ratio, so keep the ratio fixed and scale only.
     b.add(tower, wall, { position: [0, h / 2, 0], scale: [rb, h, rb], grime: true, tint: this.rand(0.95, 1.05) });
     b.add(coneG(), roof, { position: [0, h + rb * 0.45, 0], scale: [rt * 1.25, rb * 0.9, rt * 1.25] });
-    this.addDoor(b, [0, 0, rb - 0.02], 0, 0.8, 1.4, {});
+    // Vertical openings need masonry reveals: their backs follow the taper and
+    // overlap even the inset faces of the ten-sided tower, not just its radius.
+    const openingMount = (yaw: number, bottom: number, width: number, height: number) => {
+      const radiusAt = (y: number) => rb + (rt - rb) * y / h;
+      const front = radiusAt(bottom) + 0.015;
+      const at = placeAt(new Vector3(), turnY(yaw));
+      const corners = (y: number) => {
+        const back = radiusAt(y) * Math.cos(Math.PI / 10) - width / 2 * Math.sin(Math.PI / 10) - 0.04;
+        return [at(-width / 2, y, back), at(width / 2, y, back), at(width / 2, y, front), at(-width / 2, y, front)];
+      };
+      const points = [...corners(bottom), ...corners(bottom + height)];
+      const faces = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]];
+      once(b, soup(faces.flatMap(([a, c, d, e]) => [[points[a], points[d], points[c]], [points[a], points[e], points[d]]]), false), wall);
+      this.addShape('convex', { points }, [0, 0, 0], null, 'opening-masonry');
+      return front;
+    };
+    const doorZ = openingMount(0, 0, 1.1, 1.65);
+    this.addDoor(b, [0, 0, doorZ], 0, 0.8, 1.4, {});
     b.add(tower, this.surface('stone'), { position: [0, 0.2, 0], scale: [rb * 1.04, 0.4, rb * 1.04], grime: true });
-    b.add(boxG(), wood, { position: [0, 1.5, rb - 0.02], scale: [1.1, 0.1, 0.1] });
+    b.add(boxG(), wood, { position: [0, 1.5, doorZ], scale: [1.1, 0.1, 0.1] });
     for (const [a, y] of [[Math.PI * 0.75, h * 0.4], [-Math.PI * 0.6, h * 0.62]]) {
-      const rr = rb + (rt - rb) * (y / h) - 0.03;
+      const rr = openingMount(a, y - 0.4, 0.8, 1);
       this.addWindow(b, [Math.sin(a) * rr, y, Math.cos(a) * rr], a, 0.45, 0.6, {});
     }
     this.addShape('cylinder', { radius: rb, height: h }, [0, h / 2, 0], null, 'tower');
     this.addShape('cone', { radius: rt * 1.25, height: rb * 0.9 }, [0, h + rb * 0.45, 0], null, 'cap');
-    b.build(this);
-
     // Sails: hub on the +Z side of the cap, blades radiate in the XY plane.
-    const hubZ = rt * 1.2, hubY = h + rb * 0.2, len = h * 0.62;
+    const hubZ = rb + 0.65, hubY = h + rb * 0.2, len = h * 0.62;
+    const axleStart = rt * 0.45;
+    const axleRotation = turnX(Math.PI / 2);
+    b.add(cylG(), wood, { position: [0, hubY, (axleStart + hubZ) / 2], scale: [0.14, hubZ - axleStart, 0.14], quaternion: axleRotation });
+    this.addShape('cylinder', { radius: 0.14, height: hubZ - axleStart }, [0, hubY, (axleStart + hubZ) / 2], axleRotation, 'axle');
+    const bearingZ = rt * 0.9;
+    b.add(boxG(), wood, { position: [0, hubY, bearingZ], scale: [0.55, 0.55, 0.4] });
+    this.addShape('box', { size: [0.55, 0.55, 0.4] }, [0, hubY, bearingZ], null, 'bearing');
+    for (const side of [-1, 1]) beam(b, wood, [side * rt * 0.5, h - 0.15, rt * 0.5], [side * 0.2, hubY - 0.15, bearingZ], 0.12);
+    b.build(this);
     const rotor = new WorldModel('Windmill rotor', { seed: this.seed });
     this.sails = rotor;
     this.sails.position.set(0, hubY, hubZ);
@@ -481,7 +505,7 @@ export class Windmill extends WorldModel {
 /**
  * Wooden or stone watchtower: four legs, braces, platform with railing and a roof.
  * Options: `height` (3..12, default 6), `stone` (solid stone shaft instead of timber legs, default false).
- * Colliders: 'leg' boxes (or one 'shaft' box when stone), 'platform' box, 'roof' convex.
+ * Colliders: legs (or stone shaft), platform, posts, railing, ladder rails/rungs and roof.
  */
 export class Watchtower extends WorldModel {
   declare random: any;
@@ -515,16 +539,30 @@ export class Watchtower extends WorldModel {
     b.add(boxG(), wood, { position: [0, h, 0], scale: [pw, 0.15, pw] });
     this.addShape('box', { size: [pw, 0.15, pw] }, [0, h, 0], null, 'platform');
     const cabin = 1.3;
-    // Railing on the platform, posts at the corners and a rail per side.
+    const entranceWidth = 0.8;
+    // Leave the +Z approach open, with posts either side of the ladder exit.
     for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
       const position = [sx * (pw / 2 - 0.05), h + cabin / 2, sz * (pw / 2 - 0.05)], size = [0.1, cabin, 0.1];
       b.add(boxG(), wood, { position, scale: size });
       this.addShape('box', { size }, position, null, 'post');
     }
     for (const s of [-1, 1]) {
-      b.add(boxG(), wood, { position: [0, h + 0.55, s * (pw / 2 - 0.05)], scale: [pw, 0.08, 0.06] });
+      if (s < 0) {
+        b.add(boxG(), wood, { position: [0, h + 0.55, s * (pw / 2 - 0.05)], scale: [pw, 0.08, 0.06] });
+        this.addShape('box', { size: [pw, 0.08, 0.06] }, [0, h + 0.55, s * (pw / 2 - 0.05)], null, 'railing');
+      } else {
+        const railLength = (pw - entranceWidth) / 2;
+        for (const side of [-1, 1]) {
+          const position = [side * (entranceWidth / 2 + railLength / 2), h + 0.55, pw / 2 - 0.05];
+          const size = [railLength, 0.08, 0.06];
+          b.add(boxG(), wood, { position, scale: size });
+          this.addShape('box', { size }, position, null, 'railing');
+          const postPosition = [side * (entranceWidth / 2 + 0.05), h + 0.55, pw / 2 - 0.05];
+          b.add(boxG(), wood, { position: postPosition, scale: [0.1, 1.1, 0.1] });
+          this.addShape('box', { size: [0.1, 1.1, 0.1] }, postPosition, null, 'post');
+        }
+      }
       b.add(boxG(), wood, { position: [s * (pw / 2 - 0.05), h + 0.55, 0], scale: [0.06, 0.08, pw] });
-      this.addShape('box', { size: [pw, 0.08, 0.06] }, [0, h + 0.55, s * (pw / 2 - 0.05)], null, 'railing');
       this.addShape('box', { size: [0.06, 0.08, pw] }, [s * (pw / 2 - 0.05), h + 0.55, 0], null, 'railing');
     }
     const rh = 1.2, ro = pw / 2 + 0.3, ry = h + cabin;
@@ -532,10 +570,19 @@ export class Watchtower extends WorldModel {
     this.addShape('convex', { points: [
       [-ro, ry, -ro], [ro, ry, -ro], [ro, ry, ro], [-ro, ry, ro], [0, ry + rh, 0],
     ] }, [0, 0, 0], null, 'roof');
-    // Ladder on +Z
-    const lz = px + 0.15;
-    for (const s of [-1, 1]) b.add(boxG(), wood, { position: [s * 0.2, h / 2, lz], scale: [0.06, h, 0.06] });
-    for (let y = 0.4; y < h; y += 0.4) b.add(boxG(), wood, { position: [0, y, lz], scale: [0.4, 0.04, 0.05] });
+    // Rungs stay outside the deck; the stiles continue above it as handholds.
+    const lz = pw / 2 + 0.08, ladderTop = h + 1;
+    for (const s of [-1, 1]) {
+      const position = [s * 0.3, ladderTop / 2, lz], size = [0.06, ladderTop, 0.06];
+      b.add(boxG(), wood, { position, scale: size });
+      this.addShape('box', { size }, position, null, 'ladder-rail');
+    }
+    const rungCount = Math.ceil(h / 0.35);
+    for (let i = 1; i <= rungCount; i++) {
+      const position = [0, i * h / rungCount, lz], size = [0.6, 0.04, 0.05];
+      b.add(boxG(), wood, { position, scale: size });
+      this.addShape('box', { size }, position, null, 'ladder-rung');
+    }
     b.build(this);
   }
 }

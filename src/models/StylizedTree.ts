@@ -1,4 +1,4 @@
-import { CylinderGeometry, IcosahedronGeometry, Mesh, Quaternion, Vector3, Color } from 'three';
+import { CylinderGeometry, IcosahedronGeometry, Mesh, MeshBasicMaterial, Quaternion, Vector3, Color } from 'three';
 import { WorldModel, MergeBuilder, shared, mulberry32 } from '../WorldModel.ts';
 import { treeStyle, lsystem, runTurtle } from './branching.ts';
 import { pooledMaterial, textureMean } from '../textures/pool.ts';
@@ -269,7 +269,31 @@ export class StylizedTree extends WorldModel {
       }
     }
     b.build(this);
-    this.children.forEach((m: any) => { if (m.material === core) this._crownNormals(m.geometry, 0.7); });
+    this.children.forEach((m: any) => {
+      if (m.material === core) {
+        this._crownNormals(m.geometry, 0.7);
+        m.castShadow = false;
+      }
+    });
+
+    // Project the whole leaf envelope, not the small hidden cores. Twenty triangles
+    // per clump give a light-direction-correct silhouette without drawing leaf cards.
+    const shadowBuilder = new MergeBuilder();
+    const shadowMaterial = shared('plant:shadow', () => new MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
+    for (const crown of crowns) {
+      shadowBuilder.add(blob0, shadowMaterial, { position: crown.center.toArray(), scale: crown.radii.clone().multiplyScalar(0.95).toArray() });
+    }
+    const beforeShadow = this.children.length;
+    shadowBuilder.build(this);
+    const shadowMesh = this.children[beforeShadow] as Mesh;
+    shadowMesh.receiveShadow = false;
+    shadowMesh.userData.shadowOnly = true;
+    let shadowCount = Infinity;
+    shadowMesh.onBeforeRender = () => {
+      shadowCount = shadowMesh.geometry.drawRange.count;
+      shadowMesh.geometry.setDrawRange(0, 0);
+    };
+    shadowMesh.onAfterRender = () => { shadowMesh.geometry.setDrawRange(0, shadowCount); };
 
     // Leaf cards fill a shell all round each clump (outer 40% of its radius): a golden-angle spiral
     // with van der Corput heights spreads any count evenly. All cards share one size (`CARD_SIZE`
@@ -304,7 +328,7 @@ export class StylizedTree extends WorldModel {
       const geo = leafCardGeometry(cards);
       this._ownedGeometries.push(geo);
       const mesh = new Mesh(geo, leafCardMaterial(leafColor));
-      // Cards neither cast nor receive shadows: the opaque foliage cores cast the crown's shadow.
+      // The low-poly envelope above casts the crown shadow; cards stay out of shadow passes.
       mesh.castShadow = mesh.receiveShadow = false;
       this.add(mesh);
     }

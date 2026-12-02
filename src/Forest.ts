@@ -270,7 +270,7 @@ export class Forest extends WorldModel {
         tree._ownedGeometries.length = 0;
         const srcMeshes = tree.children.filter((o: any) => o.isMesh) as any[];
         if (l === 0) {
-          sources = srcMeshes;
+          sources = srcMeshes.filter((src) => !src.userData.shadowOnly);
           crown = tree._shapes.find((s) => s.tag === 'crown');
           if (v === 0) this._treeTextures = tree.textureVariants();
           this._leafVariants ??= [];
@@ -278,11 +278,13 @@ export class Forest extends WorldModel {
         }
         const buffer = new InstanceBuffer(Math.min(START_CAPACITY, perVariant[v]));
         for (const src of srcMeshes) {
-          buffer.addMesh(src.geometry, fadeOf(src.material, l), { castShadow: shadows && l === 0 && src.castShadow, receiveShadow: src.receiveShadow });
-          if (l === 0) { src.geometry.computeBoundingBox(); box.union(src.geometry.boundingBox); }
+          const shadowOnly = !!src.userData.shadowOnly;
+          if (shadowOnly && (!shadows || l !== 0)) continue;
+          buffer.addMesh(src.geometry, fadeOf(src.material, l), { castShadow: shadows && l === 0 && src.castShadow, receiveShadow: src.receiveShadow, shadowOnly });
+          if (l === 0 && !shadowOnly) { src.geometry.computeBoundingBox(); box.union(src.geometry.boundingBox); }
         }
         const { meshes } = buffer;
-        return { buffer, meshes, triangles: meshes.reduce((t, m) => t + trianglesOf(m), 0) };
+        return { buffer, meshes, triangles: meshes.reduce((t, m) => t + (m.userData.shadowOnly ? 0 : trianglesOf(m)), 0) };
       });
       if (perVariant[v] > 0) lvls.forEach((lv) => lv.meshes.forEach((m) => this.add(m)));
       // Sphere around the tree, centred on the trunk axis, so it holds the tree whichever way it turns.

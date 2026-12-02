@@ -529,7 +529,35 @@ import { StylizedTree, STYLIZED_COVER, STYLIZED_FOREST_LEVELS } from '../src/ind
 import { drawLeafClumps, CARD_GRID, CARD_PICTURES } from '../src/models/leafCards.ts';
 
 const cardMesh = (t) => t.children.find((m) => m.geometry?.attributes.cardCenter);
-const triangles = (t) => t.children.reduce((n, m) => n + (m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count) / 3, 0);
+const triangles = (t) => t.children.filter((m) => !m.userData.shadowOnly).reduce((n, m) => n + (m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count) / 3, 0);
+
+test('StylizedTree shadows project full clumps cheaply, while bark still casts the trunk silhouette', () => {
+  for (const complexity of [0, 2, 6, 10]) for (const lowPoly of [false, true]) {
+    const tree = new StylizedTree({ seed: 9, complexity, lowPoly });
+    const shadow = tree.children.find((mesh) => mesh.userData.shadowOnly);
+    assert.ok(shadow?.castShadow && !shadow.receiveShadow);
+    assert.ok(tree.children[0].castShadow, 'trunk and branches still cast');
+    assert.ok(!cardMesh(tree)?.castShadow, 'no leaf cards in the shadow pass');
+    const geometry = shadow.geometry;
+    const positions = geometry.attributes.position;
+    assert.equal(positions.count / 3, tree._clumps.length * 20, 'twenty triangles per full-size clump');
+    const point = new Vector3();
+    tree._clumps.forEach((clump, index) => {
+      let reach = 0;
+      for (let i = index * 60; i < (index + 1) * 60; i++) {
+        point.fromBufferAttribute(positions, i).sub(clump.center).divide(clump.radii);
+        reach = Math.max(reach, point.length());
+      }
+      assert.ok(Math.abs(reach - 0.95) < 1e-5, 'shadow follows the leaf envelope, not the shrunken core');
+    });
+    const count = geometry.drawRange.count;
+    shadow.onBeforeRender();
+    assert.equal(geometry.drawRange.count, 0, 'proxy is not drawn on screen or in outlines');
+    shadow.onAfterRender();
+    assert.equal(geometry.drawRange.count, count, 'geometry restored for the next shadow pass');
+    tree.dispose();
+  }
+});
 
 test('StylizedTree: cheap blob core plus billboard leaf cards; lower complexities keep the same crown', () => {
   const full = new StylizedTree({ seed: 9, complexity: 4 });
@@ -542,7 +570,7 @@ test('StylizedTree: cheap blob core plus billboard leaf cards; lower complexitie
   assert.deepStrictEqual(Array.from(a.slice(0, b.length)), Array.from(b), 'first cards are shared between levels');
   assert.deepStrictEqual(new StylizedTree({ seed: 9, complexity: 2 }).getBounds(), mid.getBounds());
   assert.ok(triangles(mid) < 1000, `few triangles (${triangles(mid)})`);
-  assert.ok(mid.children.length <= 3, 'bark, core, cards: 3 draw calls');
+  assert.ok(mid.children.filter((m) => !m.userData.shadowOnly).length <= 3, 'bark, core, cards: 3 draw calls');
   // Crown normals point away from the crown centre, so the crown is lit as one volume.
   const g = cardMesh(mid).geometry, c = mid.crown.center;
   for (let i = 0; i < g.attributes.normal.count; i += 4) {
@@ -666,6 +694,12 @@ test('Forest of stylized trees: same tiers, far fewer triangles than leaf trees'
   assert.ok(Number.isInteger(s.textureVariants().canopy));
   const cards = s.children.filter((m: any) => m.isInstancedMesh && m.geometry.attributes.cardCenter);
   assert.ok(cards.length > 0 && cards.every((m: any) => !m.castShadow && !m.receiveShadow), 'cards carry no shadows');
+  const proxies = s.children.filter((m) => m.userData.shadowOnly);
+  assert.equal(proxies.length, opts.variants, 'one shadow batch per near variant, none at farther LODs');
+  assert.ok(proxies.every((m) => m.castShadow && !m.receiveShadow));
+  const noShadows = new Forest({ ...opts, treeType: 'stylized', shadows: false });
+  assert.ok(noShadows.children.every((m) => !m.userData.shadowOnly && !m.castShadow));
+  noShadows.dispose();
   assert.strictEqual(new Forest({ ...opts, count: 10, treeType: 'nope' }).treeType, 'leaf');
   s.dispose();
   l.dispose();
@@ -677,7 +711,7 @@ test('StylizedTree 5 and 6 branch out into clumped crowns; lowPoly keeps the sha
   const six = new StylizedTree({ seed: 9, complexity: 6 });
   const low = new StylizedTree({ seed: 9, complexity: 6, lowPoly: true });
   for (const t of [five, six, low]) {
-    assert.ok(t.children.length <= 3, 'still 3 draw calls');
+    assert.ok(t.children.filter((m) => !m.userData.shadowOnly).length <= 3, 'still 3 draw calls');
     assert.equal(count(t, 'foliage'), t._clumps.length);
     assert.equal(count(t, 'branch'), t._branches.length - Number(t.leader));
     assert.deepStrictEqual(t.crown, one.crown, 'same crown envelope as the single-crown tree');
@@ -727,7 +761,7 @@ test('StylizedTree 7..10: L-system twigs add crowns and cards, same crown envelo
   for (let c = 7; c <= 10; c++) {
     const t = new StylizedTree({ seed: 9, complexity: c });
     assert.strictEqual(t.complexity, c);
-    assert.ok(t.children.length <= 3, 'still 3 draw calls');
+    assert.ok(t.children.filter((m) => !m.userData.shadowOnly).length <= 3, 'still 3 draw calls');
     assert.deepStrictEqual(t.crown, base.crown);
     assert.ok(t._subCrowns.length >= prev, `crowns grow (${prev} -> ${t._subCrowns.length})`);
     assert.ok(t.cardCount >= 8 * t._clumps.length && t.cardCount >= prevCards, `${c}: leaves at every twig tip (${t.cardCount} cards)`);
@@ -766,7 +800,7 @@ test('StylizedTree leader: half the trunks continue through tiers of shorter bra
       const forks = t._branches.some((o) => o !== br && o.from.distanceTo(br.to) < 0.07 * len + 1e-6);
       assert.ok(leafy || forks, `${c}${lowPoly ? ' lowPoly' : ''}: no bare branch tip`);
     }
-    assert.ok(t.children.length <= 3, 'still 3 draw calls');
+    assert.ok(t.children.filter((m) => !m.userData.shadowOnly).length <= 3, 'still 3 draw calls');
     t.dispose();
   }
   split.dispose();
