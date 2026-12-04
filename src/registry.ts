@@ -1,14 +1,14 @@
 import { Box3, Vector3 } from 'three';
 import {
-  SimpleTree, PineTree, OakTree, Bush, Fern, Bracken, TallGrass, Hosta, Rock, House, Castle, LeafTree, StylizedTree, Forest,
+  Bush, Fern, Bracken, TallGrass, Hosta, Rock, House, Castle, LeafTree, StylizedTree, Forest,
   MAX_STYLIZED_COMPLEXITY, STYLIZED_FOREST_LEVELS,
   MAX_TREE_COMPLEXITY, MAX_CASTLE_COMPLEXITY,
-  Wall, Door, Window, GlassDoor, Column, Roof, Chimney, Stairs, Railing, Balcony, Grass, BirdsNest, Flower,
+  Wall, Door, Window, GlassDoor, Column, Roof, Chimney, Stairs, Railing, Balcony, BirdsNest, Flower,
   LEAF_TYPES,
   ThatchedCottage, TimberBarn, StiltedGranary, StoneChapel, VillageTavern, VillageGatehouse, Watermill,
   BlacksmithForge, BreadOven, GrainSack, Haystack, FlowerPlanter, QuenchBarrel, WaterTrough, Wheelbarrow,
   LampPost, WallSconce, WoodenGate, WheatPatch, VillageGroundTile, VILLAGE_GROUND_SURFACES,
-  Mountain, Hill, Cliff, CaveEntrance, Pond, Waterfall, Crystal, IceSpire, Well, Windmill, Watchtower, Bridge, Fence, Signpost, MarketStall, Tent, Mine, WizardTower, Temple, Obelisk, Portal, Ruins, Gravestone, Shrine, Pyramid, Campfire, Torch, Lantern, Chest, Barrel, Crate, Banner, Cart, Anvil, Table, Chair, Bed, Mushroom, GiantMushroom, Cactus, PalmTree, Stump, Log, Reeds, Pumpkin, Rowboat, Ship,
+  Mountain, CaveEntrance, Crystal, IceSpire, Well, Windmill, Watchtower, Bridge, Fence, Signpost, MarketStall, Tent, Mine, Temple, Obelisk, Ruins, Gravestone, Shrine, Campfire, Torch, Lantern, Chest, Barrel, Crate, Banner, Cart, Anvil, Table, Chair, Bed, Mushroom, GiantMushroom, Cactus, PalmTree, Stump, Log, Reeds, Pumpkin, Rowboat, Ship,
   PalisadeWall, PalisadeGate, LogStore,
 } from './index.ts';
 
@@ -79,12 +79,8 @@ function forest(o) {
 }
 const base = (o) => ({ seed: o.seed, textures: o.textures });
 const unsorted = [
-  { name: 'SimpleTree', create: () => new SimpleTree() },
-  { name: 'PineTree', complexity: { max: MAX_TREE_COMPLEXITY, value: 2 }, params: TREE_PARAMS, create: (o) => new PineTree(o) },
-  { name: 'OakTree', complexity: { max: MAX_TREE_COMPLEXITY, value: 2 }, params: TREE_PARAMS, create: (o) => new OakTree(o) },
   { name: 'Leaf-Tree', complexity: { max: MAX_TREE_COMPLEXITY, value: 4 }, params: [LEAF_TYPE_PARAM, ...TREE_PARAMS], create: (o) => new LeafTree(o) },
   { name: 'Stylized-Tree', complexity: { max: MAX_STYLIZED_COMPLEXITY, value: 2 }, params: [...TREE_PARAMS, LEADER_PARAM], create: (o) => new StylizedTree({ ...o, leader: { on: true, off: false }[o.leader] }) },
-  { name: 'Forest', complexity: FOREST_COMPLEXITY, params: FOREST_PARAMS(1000, 160, 3000), fog: [150, 1400], create: forest },
   {
     name: 'Forest (fly-over)', complexity: FOREST_COMPLEXITY, params: FOREST_PARAMS(30000, 1000, 30000), fog: [200, 1600],
     create: (o) => {
@@ -109,7 +105,6 @@ const unsorted = [
   { name: 'Door', create: (o) => new Door(base(o)) },
   { name: 'Door (arched)', create: (o) => new Door({ ...base(o), arched: true }) },
   { name: 'Flower', create: (o) => new Flower(base(o)) },
-  { name: 'Grass', create: (o) => new Grass(base(o)) },
   { name: 'Railing', create: (o) => new Railing(base(o)) },
   { name: 'Roof (flat)', create: (o) => new Roof({ ...base(o), type: 'flat' }) },
   { name: 'Roof (gable)', create: (o) => new Roof({ ...base(o), type: 'gable' }) },
@@ -122,11 +117,7 @@ const unsorted = [
   { name: 'Glass Door', create: (o) => new GlassDoor(base(o)) },
   { name: 'Castle', complexity: { max: MAX_CASTLE_COMPLEXITY, value: 3 }, create: (o) => new Castle(o) },
   { name: 'Mountain', create: (o) => new Mountain(base(o)) },
-  { name: 'Hill', create: (o) => new Hill(base(o)) },
-  { name: 'Cliff', create: (o) => new Cliff(base(o)) },
   { name: 'Cave Entrance', create: (o) => new CaveEntrance(base(o)) },
-  { name: 'Pond', create: (o) => new Pond(base(o)) },
-  { name: 'Waterfall', create: (o) => new Waterfall(base(o)) },
   { name: 'Crystal', create: (o) => new Crystal(base(o)) },
   { name: 'Ice Spire', create: (o) => new IceSpire(base(o)) },
   { name: 'Well', create: (o) => new Well(base(o)) },
@@ -139,13 +130,10 @@ const unsorted = [
   { name: 'Tent', create: (o) => new Tent(base(o)) },
   { name: 'Mine', create: (o) => new Mine(base(o)) },
   { name: 'Temple', create: (o) => new Temple(base(o)) },
-  { name: 'Wizard Tower', create: (o) => new WizardTower(base(o)) },
   { name: 'Obelisk', create: (o) => new Obelisk(base(o)) },
-  { name: 'Portal', create: (o) => new Portal(base(o)) },
   { name: 'Ruins', create: (o) => new Ruins(base(o)) },
   { name: 'Gravestone', create: (o) => new Gravestone(base(o)) },
   { name: 'Shrine', create: (o) => new Shrine(base(o)) },
-  { name: 'Pyramid', create: (o) => new Pyramid(base(o)) },
   { name: 'Campfire', create: (o) => new Campfire(base(o)) },
   { name: 'Torch', create: (o) => new Torch(base(o)) },
   { name: 'Lantern', create: (o) => new Lantern(base(o)) },
@@ -211,9 +199,9 @@ const unsorted = [
 
 /** Viewer menu groups; every model not listed here is a human-made structure or prop. */
 const NATURE_MODELS = new Set([
-  'SimpleTree', 'PineTree', 'OakTree', 'Leaf-Tree', 'Stylized-Tree', 'Forest', 'Forest (fly-over)',
-  'Bush', 'Fern', 'Bracken', 'Tall Grass', 'Hosta', 'Rock', "Bird's nest", 'Flower', 'Grass',
-  'Mountain', 'Hill', 'Cliff', 'Cave Entrance', 'Pond', 'Waterfall', 'Crystal', 'Ice Spire',
+  'Leaf-Tree', 'Stylized-Tree', 'Forest (fly-over)',
+  'Bush', 'Fern', 'Bracken', 'Tall Grass', 'Hosta', 'Rock', "Bird's nest", 'Flower',
+  'Mountain', 'Cave Entrance', 'Crystal', 'Ice Spire',
   'Mushroom', 'Giant Mushroom', 'Cactus', 'Palm Tree', 'Stump', 'Log', 'Reeds', 'Pumpkin',
 ]);
 export const CATEGORIES = ['Nature', 'Human-Structures'];

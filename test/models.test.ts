@@ -371,7 +371,10 @@ import { models } from '../src/registry.ts';
 
 test('registry is grouped by category, sorted alphabetically, starts with Stylized-Tree and every model builds with a collider and finite bounds', () => {
   const names = models.map((m) => m.name);
+  const removed = ['SimpleTree', 'Grass', 'OakTree', 'PineTree', 'Pond', 'Cliff', 'Waterfall', 'Hill', 'Portal', 'Pyramid', 'Wizard Tower', 'Forest'];
   assert.strictEqual(names[0], 'Stylized-Tree');
+  assert.ok(removed.every((name) => !names.includes(name)), 'removed models stay out of the viewer catalog');
+  assert.ok(names.includes('Forest (fly-over)'), 'the fly-over forest remains available');
   assert.deepStrictEqual(models.map((m) => m.category), [...models.map((m) => m.category)].sort().reverse());
   for (const category of ['Nature', 'Human-Structures']) {
     const group = models.filter((m) => m.category === category).map((m) => m.name).filter((n) => n !== 'Stylized-Tree');
