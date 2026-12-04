@@ -9,4 +9,4 @@ All models should have some randomness on generation, they should change dimensi
 
 Also focus on writing human readable code with descriptive variable and function names and comments describing how and why things are implemented in a certain way.
 
-No physics are implemented but every model needs to expose its geometric information so collision detection and physics can be handled there.
+No physics are implemented but every model needs to expose its geometric information so collision detection and physics can be handled there. This is done via colliders and these colliders need to match the visible geometry.
