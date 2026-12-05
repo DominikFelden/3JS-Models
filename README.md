@@ -58,7 +58,7 @@ In the viewer, enable **Preview impostor** and zoom out past **Distance** (25 wo
 | `Campfire`, `Torch`, `Lantern`, `Chest`, `Barrel`, `Crate`, `Banner`, `Cart`, `Anvil`, `Table`, `Chair`, `Bed` | size options, `lit`/`open`, `seed` | Props (`src/models/Props.ts`) | per model |
 | `Mushroom`, `GiantMushroom`, `Cactus`, `PalmTree`, `Stump`, `Log`, `Reeds`, `Pumpkin`, `Rowboat`, `Ship` | size options, `seed` | Flora and boats (`src/models/Flora.ts`) | per model |
 | `ThatchedCottage`, `TimberBarn`, `StiltedGranary`, `StoneChapel`, `VillageTavern`, `VillageGatehouse`, `Watermill` | `seed`, plus `clearance` (granary), `opening` (gatehouse), `paddles` (mill) | Static medieval village buildings | per model |
-| `BlacksmithForge`, `BreadOven`, `GrainSack`, `Haystack`, `FlowerPlanter`, `QuenchBarrel`, `WaterTrough`, `Wheelbarrow`, `LampPost`, `WallSconce`, `WoodenGate`, `WheatPatch`, `VillageGroundTile` | `seed`, plus style options below | Static medieval village props, crops and ground tiles | per model |
+| `BlacksmithForge`, `BreadOven`, `GrainSack`, `Haystack`, `FlowerPlanter`, `QuenchBarrel`, `WaterTrough`, `Wheelbarrow`, `LampPost`, `WallSconce`, `WoodenGate`, `WheatPatch`, `VillageGroundTile` | `seed`, `lit` (forge, lamp post, wall sconce), plus style options below | Static medieval village props, crops and ground tiles | per model |
 | `PalisadeWall`, `PalisadeGate`, `LogStore` | `seed`, plus `length` (wall, gate), `open` (gate), `fill` (log store) | Static homestead structures (`src/models/HomesteadStructures.ts`) | per model |
 
 `Forest` (`src/Forest.js`) builds thousands of `LeafTree`s (or, with `treeType: 'stylized'`, `StylizedTree`s) cheaply enough to fly over on a phone. Only the nearest trees are real 3D trees; farther away the forest is an illusion, in tiers chosen per tree by its distance:
@@ -138,6 +138,31 @@ Houses, castles and village buildings have windows: recessed glass in a wooden f
 castle.getWindows(); // [{ position:[x,y,z], normal:[x,y,z], width, height }, ...]
 ```
 `position` is the window centre on the wall surface, `normal` the unit vector pointing out of the wall. Windows are **not** colliders; they are decoration (use them e.g. for lighting or AI).
+Each entry also includes `lit`, the seeded choice of whether that pane uses warm emission. Emissive panes, lantern glass and flames stay visible as the world darkens, but do not illuminate nearby surfaces. Lit medieval forge embers, lamp posts and wall sconces can be disabled with `{ lit: false }`; this option does not change window choices.
+
+### Evening and night lighting
+Time of day belongs to the importing game, not an individual model. Recolor the scene's existing ambient and directional lights, background and fog; existing emissive surfaces then contrast against a dimmer night without point lights, extra shadows or per-model materials. This example assumes the game already owns a hemisphere light (`fill`) and a directional sun (`sun`):
+```js
+function setTimeOfDay({ sky, ground, fillIntensity, sunlight, sunIntensity, atmosphere }) {
+  fill.color.set(sky);
+  fill.groundColor.set(ground);
+  fill.intensity = fillIntensity;
+  sun.color.set(sunlight);
+  sun.intensity = sunIntensity;
+  scene.background.set(atmosphere);
+  scene.fog.color.set(atmosphere);
+}
+
+setTimeOfDay({ // warm evening sun and fill; shadows stay distinct
+  sky: 0xffc2a0, ground: 0x68474a, fillIntensity: 0.72,
+  sunlight: 0xff6845, sunIntensity: 2.4, atmosphere: 0xb87971,
+});
+setTimeOfDay({ // subdued cool night; existing emissive windows and lanterns remain warm
+  sky: 0x8293c9, ground: 0x303443, fillIntensity: 0.3,
+  sunlight: 0x8196cf, sunIntensity: 0.28, atmosphere: 0x202a42,
+});
+```
+Keep the desired daytime values to restore them when the transition ends. Emission only colors the source surface: it adds no light spill, glow halo or bloom. Model impostors bake color and normals, not emission, so distant windows do not stay lit on billboards. Keep important glowing buildings in 3D farther out if needed; a game can choose its own LOD trade-off.
 
 ### Houses
 ```js

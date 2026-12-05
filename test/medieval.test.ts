@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Box3, Mesh, Raycaster, Vector3 } from 'three';
+import { Box3, Mesh, MeshStandardMaterial, Raycaster, Vector3 } from 'three';
 import {
   ThatchedCottage, TimberBarn, StiltedGranary, StoneChapel, VillageTavern, VillageGatehouse, Watermill,
   BlacksmithForge, BreadOven, GrainSack, Haystack, FlowerPlanter, QuenchBarrel, WaterTrough,
@@ -54,6 +54,26 @@ test('medieval viewer models have repeatable, varied low-poly geometry and colli
     } finally {
       a.dispose(); b.dispose(); variant.dispose();
     }
+  }
+});
+
+test('lit forge embers and lanterns emit; their unlit variants do not', () => {
+  const models = [
+    new BlacksmithForge({ seed: 42 }),
+    new BlacksmithForge({ seed: 42, lit: false }),
+    new LampPost({ seed: 42 }),
+    new LampPost({ seed: 42, lit: false }),
+    new WallSconce({ seed: 42 }),
+    new WallSconce({ seed: 42, lit: false }),
+  ];
+  try {
+    const hasEmission = (model: WorldModel) => model.children.some((mesh) => mesh instanceof Mesh
+      && (Array.isArray(mesh.material) ? mesh.material : [mesh.material])
+        .some((material) => material instanceof MeshStandardMaterial && material.emissive.getHex() !== 0));
+    for (const lit of [models[0], models[2], models[4]]) assert.equal(hasEmission(lit), true, lit.name);
+    for (const unlit of [models[1], models[3], models[5]]) assert.equal(hasEmission(unlit), false, unlit.name);
+  } finally {
+    models.forEach((model) => model.dispose());
   }
 });
 

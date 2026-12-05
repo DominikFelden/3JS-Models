@@ -17,9 +17,10 @@ const params = new URLSearchParams(location.search);
 setToonShading({ enabled: params.get('toon') !== '0' });
 
 const scene = new Scene();
-scene.background = new Color(0xbfd9ee);
+const sceneBackground = new Color(0xbfd9ee);
+scene.background = sceneBackground;
 const colliderScene = new Scene();
-colliderScene.background = scene.background;
+colliderScene.background = new Color(0xbfd9ee);
 const colliderMaterial = new MeshNormalMaterial();
 const FOG = [80, 300]; // default; big scenes (forests) ask for more with `fog` in the registry
 scene.fog = new Fog(0xbfd9ee, ...FOG);
@@ -51,7 +52,8 @@ new ResizeObserver(resize).observe(view);
 resize();
 
 // Sky/ground hemisphere light, a warm low sun with soft shadows, and a grass disc to receive them.
-scene.add(new HemisphereLight(0xcfe6ff, 0x5a6b3a, 0.9));
+const fill = new HemisphereLight(0xcfe6ff, 0x5a6b3a, 0.9);
+scene.add(fill);
 const sun = new DirectionalLight(0xfff0d6, 2.4);
 sun.position.set(14, 22, 10);
 sun.castShadow = true;
@@ -60,6 +62,33 @@ Object.assign(sun.shadow.camera, { left: -22, right: 22, top: 22, bottom: -22, n
 sun.shadow.bias = -0.0004;
 sun.shadow.normalBias = 0.04;
 scene.add(sun);
+const lightingPresets = {
+  day: {
+    background: 0xbfd9ee, sky: 0xcfe6ff, ground: 0x5a6b3a, fill: 0.9,
+    sunlight: 0xfff0d6, sunIntensity: 2.4, sunPosition: [14, 22, 10],
+  },
+  evening: {
+    background: 0xb87971, sky: 0xffc2a0, ground: 0x68474a, fill: 0.72,
+    sunlight: 0xff6845, sunIntensity: 2.4, sunPosition: [14, 8, 10],
+  },
+  night: {
+    background: 0x202a42, sky: 0x8293c9, ground: 0x303443, fill: 0.3,
+    sunlight: 0x8196cf, sunIntensity: 0.28, sunPosition: [-10, 5, -12],
+  },
+};
+const lightingSelect = document.querySelector<HTMLSelectElement>('#lighting');
+function setLightingPreset(name: keyof typeof lightingPresets) {
+  const preset = lightingPresets[name];
+  sceneBackground.setHex(preset.background);
+  scene.fog.color.setHex(preset.background);
+  fill.color.setHex(preset.sky);
+  fill.groundColor.setHex(preset.ground);
+  fill.intensity = preset.fill;
+  sun.color.setHex(preset.sunlight);
+  sun.intensity = preset.sunIntensity;
+  sun.position.set(preset.sunPosition[0], preset.sunPosition[1], preset.sunPosition[2]);
+}
+lightingSelect.addEventListener('change', () => setLightingPreset(lightingSelect.value as keyof typeof lightingPresets));
 const ground = new Mesh(new CircleGeometry(3000, 96), new MeshStandardMaterial({ color: 0x6a8f48, roughness: 1 }));
 ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
@@ -215,7 +244,7 @@ function show(reframe) {
   seedLabel.textContent = current.seed !== undefined ? `seed ${current.seed}` : '';
   scene.add(current);
   refreshPreview();
-  paramsButton.style.display = defs().length || usedTextures().length ? '' : 'none';
+  paramsButton.style.display = '';
   if (modal.style.display === 'flex') renderTextures();
   if (!reframe) return;
   current.updateWorldMatrix(true, false);

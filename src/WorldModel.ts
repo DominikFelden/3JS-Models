@@ -633,7 +633,7 @@ export class WorldModel extends Group {
         put(stud, sill, u, top + lift, 0.265, 0.095, 0.095, 0.04, { tint: blossoms[k % 2] });
       }
     }
-    this._windows.push({ position: [...position], yaw, width, height });
+    this._windows.push({ position: [...position], yaw, width, height, lit });
   }
 
   /**
@@ -808,7 +808,7 @@ export class WorldModel extends Group {
   }
 
   /**
-   * Windows in world space: [{ position:[x,y,z], normal:[x,y,z], width, height }].
+   * Windows in world space: [{ position:[x,y,z], normal:[x,y,z], width, height, lit }].
    * `normal` points out of the wall. Useful e.g. for lighting or AI.
    */
   getWindows() {
@@ -820,6 +820,7 @@ export class WorldModel extends Group {
       normal: new Vector3(Math.sin(w.yaw), 0, Math.cos(w.yaw)).applyQuaternion(_pq).toArray(),
       width: w.width * k,
       height: w.height * k,
+      lit: w.lit,
     }));
   }
 

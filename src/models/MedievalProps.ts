@@ -1,4 +1,4 @@
-import { IcosahedronGeometry, LatheGeometry, Quaternion, SphereGeometry, TorusGeometry, Vector2, Vector3 } from 'three';
+import { IcosahedronGeometry, LatheGeometry, MeshStandardMaterial, Quaternion, SphereGeometry, TorusGeometry, Vector2, Vector3 } from 'three';
 import { MergeBuilder, WorldModel, material, shared } from '../WorldModel.ts';
 import { beam, block, cylinder, dimension, prism, solid } from './medievalParts.ts';
 import type { MedievalOptions, XYZ } from './medievalParts.ts';
@@ -7,7 +7,9 @@ const iron = () => material(0x403833, true);
 const sphere = () => shared('medieval:sphere', () => new SphereGeometry(1, 10, 6));
 const facet = () => shared('medieval:facet', () => new IcosahedronGeometry(1));
 const lathe = (profile: [number, number][]) => new LatheGeometry(profile.map(([r, y]) => new Vector2(r, y)), 12);
-const glow = () => material(0xe4a24e, true);
+const glow = () => shared('medieval:glow', () => new MeshStandardMaterial({
+  color: 0xe4a24e, emissive: 0xb94f12, emissiveIntensity: 0.8, flatShading: true, roughness: 1,
+}));
 
 export class BlacksmithForge extends WorldModel {
   constructor(options: MedievalOptions & { lit?: boolean } = {}) {

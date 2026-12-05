@@ -181,6 +181,18 @@ test('Castle and houses have windows facing outwards', () => {
   assert.ok(front && turned);
 });
 
+test('window lighting flags are exposed and repeat for the same seed', () => {
+  const first = new House({ seed: 123 }).getWindows();
+  const second = new House({ seed: 123 }).getWindows();
+  assert.ok(first.length > 0);
+  assert.deepStrictEqual(first.map((window) => window.lit), second.map((window) => window.lit));
+  for (const window of first) {
+    assert.equal(typeof window.lit, 'boolean');
+    assert.ok(window.position.length === 3 && window.normal.length === 3);
+    assert.ok(window.width > 0 && window.height > 0);
+  }
+});
+
 test('Houses expose a roof and protruding chimney shaft and cap for every type', () => {
   for (const type of HOUSE_TYPES) {
     const h = new House({ type, seed: 20, size: 2, rotation: Math.PI / 2 });
