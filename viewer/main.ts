@@ -244,7 +244,7 @@ function show(reframe) {
   seedLabel.textContent = current.seed !== undefined ? `seed ${current.seed}` : '';
   scene.add(current);
   refreshPreview();
-  paramsButton.style.display = defs().length || usedTextures().length ? '' : 'none';
+  paramsButton.style.display = '';
   if (modal.style.display === 'flex') renderTextures();
   if (!reframe) return;
   current.updateWorldMatrix(true, false);
