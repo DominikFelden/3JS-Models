@@ -218,7 +218,8 @@ function show(reframe) {
   paramsButton.style.display = defs().length || usedTextures().length ? '' : 'none';
   if (modal.style.display === 'flex') renderTextures();
   if (!reframe) return;
-  const box = current.viewBox ?? new Box3().setFromObject(current);
+  current.updateWorldMatrix(true, false);
+  const box = current.viewBox?.clone().applyMatrix4(current.matrixWorld) ?? new Box3().setFromObject(current);
   const size = box.getSize(new Vector3()).length();
   const center = box.getCenter(new Vector3());
   controls.target.copy(center);
@@ -257,7 +258,15 @@ function makeControl(def) {
   if (def.type === 'range') out.textContent = Number(input.value).toFixed(2);
   input.addEventListener('input', () => {
     setParam(def.key, def.type === 'range' ? Number(input.value) : input.value);
-    showSoon();
+    if (def.key === 'size') {
+      if (!current) return;
+      current.options.size = values().size;
+      current.scale.setScalar(values().size);
+      if (colliderToggle.checked) refreshPreview();
+      else if (previewMesh) previewMesh.scale.copy(current.scale);
+    } else {
+      showSoon();
+    }
   });
   wrap.append(input, out);
   if (def.value === null) {
@@ -365,11 +374,11 @@ function randomValue(def) {
   return `#${new Color().setHSL(Math.random(), 0.35 + Math.random() * 0.5, 0.2 + Math.random() * 0.4).getHexString()}`;
 }
 
-/** New seed (so new random textures), no pinned textures and new random values for every parameter. */
+/** New seed, no pinned textures and new random parameters, preserving the model's size. */
 function randomize() {
   seed = undefined;
   texturePins.delete(models[Number(select.value)].name);
-  defs().forEach((d) => { values()[d.key] = randomValue(d); });
+  defs().filter((d) => d.key !== 'size').forEach((d) => { values()[d.key] = randomValue(d); });
   renderParams();
   show(false);
 }

@@ -1,7 +1,7 @@
 // @ts-nocheck -- tests poke at untyped internals and three.js object subtypes
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { Group, Quaternion, Vector3 } from 'three';
+import { Box3, Group, Mesh, Quaternion, Vector3 } from 'three';
 import { Balcony, SimpleTree, Stairs, WorldModel } from '../src/index.ts';
 
 test('SimpleTree instances share geometries and materials', () => {
@@ -368,6 +368,67 @@ test('LeafTree builds leaves that hang and face up/outward', () => {
 });
 
 import { models } from '../src/registry.ts';
+
+test('every registry factory scales seeded visuals and colliders uniformly', () => {
+  const geometryPositions = (model) => {
+    const positions = [];
+    model.traverse((node) => {
+      if (node instanceof Mesh) positions.push(node.geometry.attributes.position.array);
+    });
+    return positions;
+  };
+  const scaledVector = (actual, original, factor, message) => {
+    assert.equal(actual.length, original.length, message);
+    actual.forEach((value, axis) => assert.ok(near(value, original[axis] * factor), message));
+  };
+  for (const entry of models) {
+    const options = {
+      ...Object.fromEntries(entry.params.map((def) => [def.key, def.value])),
+      seed: 7, complexity: 1, count: 4, plants: 0, meadowType: 'off', impostors: 'off', canopy: 'off',
+    };
+    const original = entry.create({ ...options, size: undefined });
+    const geometry = geometryPositions(original);
+    const colliders = original.getColliders();
+    const bounds = original.getBounds();
+    const visualBounds = new Box3().setFromObject(original);
+    for (const factor of [0.5, 1, 2]) {
+      const scaled = entry.create({ ...options, size: factor });
+      try {
+        assert.deepStrictEqual(geometryPositions(scaled), geometry, `${entry.name}: seeded geometry`);
+        assert.deepStrictEqual(scaled.getColliderTags(), original.getColliderTags());
+        const scaledColliders = scaled.getColliders();
+        assert.equal(scaledColliders.length, colliders.length);
+        colliders.forEach((collider, i) => {
+          const actual = scaledColliders[i];
+          assert.equal(actual.type, collider.type);
+          scaledVector(actual.position, collider.position, factor, `${entry.name}: collider position`);
+          scaledVector(actual.quaternion, collider.quaternion, 1, `${entry.name}: collider rotation`);
+          if (collider.size) scaledVector(actual.size, collider.size, factor, `${entry.name}: box extents`);
+          for (const key of ['radius', 'height']) {
+            if (collider[key] !== undefined) assert.ok(near(actual[key], collider[key] * factor), `${entry.name}: ${key}`);
+          }
+          if (collider.points) collider.points.forEach((point, j) => {
+            scaledVector(actual.points[j], point, factor, `${entry.name}: hull point`);
+          });
+        });
+        const scaledBounds = scaled.getBounds();
+        for (const key of ['min', 'max']) {
+          scaledVector(scaledBounds[key], bounds[key], factor, `${entry.name}: collision bounds`);
+        }
+        if (original.getPlacements) {
+          assert.deepStrictEqual(scaled.getPlacements(), original.getPlacements(), 'forest placements stay local');
+        } else {
+          const actual = new Box3().setFromObject(scaled);
+          scaledVector(actual.min.toArray(), visualBounds.min.toArray(), factor, `${entry.name}: visual min`);
+          scaledVector(actual.max.toArray(), visualBounds.max.toArray(), factor, `${entry.name}: visual max`);
+        }
+      } finally {
+        scaled.dispose();
+      }
+    }
+    original.dispose();
+  }
+});
 
 test('registry is grouped by category, sorted alphabetically, starts with Stylized-Tree and every model builds with a collider and finite bounds', () => {
   const names = models.map((m) => m.name);
