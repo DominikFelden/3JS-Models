@@ -20,95 +20,92 @@ const SRGB_TO_LINEAR = new Float32Array(256).map((_, i) => {
 });
 
 /**
- * Leaf shapes, one per atlas row: width / length (`w`, ± `dw`), outline exponent (`p`: small =
+ * Leaf shapes, one per atlas row: width / length (`w`), outline exponent (`p`: small =
  * round, large = slender) and `skew` (< 1: widest near the stalk, > 1: near the tip).
  */
 const LEAF_SHAPES = [
-  { w: 0.5, dw: 0.14, p: 0.75, skew: 1 },     // oval
-  { w: 0.28, dw: 0.06, p: 0.95, skew: 1 },    // slender, willow-like
-  { w: 0.78, dw: 0.12, p: 0.5, skew: 1.15 },  // round, aspen-like
-  { w: 0.6, dw: 0.1, p: 0.85, skew: 0.65 },   // pointed, birch-like
+  { w: 0.5, p: 0.75, skew: 1 },     // oval
+  { w: 0.28, p: 0.95, skew: 1 },    // slender, willow-like
+  { w: 0.78, p: 0.5, skew: 1.15 },  // round, aspen-like
+  { w: 0.6, p: 0.85, skew: 0.65 },  // pointed, birch-like
 ];
 
-/**
- * Leaf arrangements, one per atlas column. Each returns leaves { bx, by, a (direction), L }
- * in a frame of `f` px; `fit` keeps a leaf inside the frame.
- */
-const ARRANGEMENTS = [
+type Arrangement = (frame: number, rnd: () => number, density: number) => { bx: number; by: number; a: number }[];
+
+/** Each atlas column arranges the stalk positions and directions of identical leaves. */
+const ARRANGEMENTS: Arrangement[] = [
   // Rosette: leaves radiating from the middle.
-  (f, rnd, s) => {
-    const reach = f * 0.46, out = [];
-    const count = Math.round((28 + rnd() * 4) * density(s));
+  (f, rnd, density) => {
+    const out = [];
+    const count = Math.round((28 + rnd() * 4) * density);
     for (let j = 0; j < count; j++) {
-      const inner = j < 9;
-      const L = reach * (inner ? 0.45 + rnd() * 0.15 : 0.42 + rnd() * 0.2);
-      const start = reach * (inner ? rnd() * 0.2 : 0.2 + rnd() * 0.35);
-      const a = j * 2.39996 + (rnd() - 0.5) * 0.8, base = Math.min(start, reach - L);
-      out.push({ bx: f / 2 + Math.cos(a) * base, by: f / 2 + Math.sin(a) * base, a, L });
+      const base = f * (j < 9 ? rnd() * 0.08 : 0.08 + rnd() * 0.1);
+      const a = j * 2.39996 + (rnd() - 0.5) * 0.8;
+      out.push({ bx: f / 2 + Math.cos(a) * base, by: f / 2 + Math.sin(a) * base, a });
     }
     return out;
   },
-  // Spray: leaves alternating along a curved twig across the frame, smaller towards its tip.
-  (f, rnd, s) => {
-    const out = [], a0 = -Math.PI * 0.75 + (rnd() - 0.5) * 0.4;
-    const steps = Math.round(14 * density(s)), bend = (rnd() - 0.5) * 0.8;
+  // Spray: leaves alternating along a curved twig across the frame.
+  (f, rnd, density) => {
+    const out = [], a0 = rnd() * Math.PI * 2;
+    const steps = Math.round(14 * density), bend = (rnd() - 0.5) * 0.8;
     let x = f / 2 - Math.cos(a0) * f * 0.36, y = f / 2 - Math.sin(a0) * f * 0.36;
     for (let j = 0; j < steps; j++) {
       const t = j / (steps - 1), a = a0 + bend * t;
-      const L = f * (0.36 - 0.14 * t) * (0.85 + rnd() * 0.3);
       for (const side of [1, -1]) {
         if (rnd() < 0.15) continue;
-        out.push({ bx: x, by: y, a: a + side * (0.75 + rnd() * 0.35), L });
+        out.push({ bx: x, by: y, a: a + side * (0.75 + rnd() * 0.35) });
       }
       x += Math.cos(a) * f * 0.72 / steps;
       y += Math.sin(a) * f * 0.72 / steps;
     }
-    out.push({ bx: x, by: y, a: a0 + bend, L: f * 0.25 });
-    return out.reverse(); // tip leaves underneath, the big ones near the stalk on top
+    out.push({ bx: x, by: y, a: a0 + bend });
+    return out.reverse(); // tip leaves underneath, those near the stalk on top
   },
   // Hanging fan: leaves drooping from a point near the top.
-  (f, rnd, s) => {
+  (f, rnd, density) => {
     const out = [], cx = f * (0.42 + rnd() * 0.16), cy = f * 0.16;
-    const count = Math.round(20 * density(s));
+    const count = Math.round(20 * density);
     for (let j = 0; j < count; j++) {
       const a = Math.PI / 2 + (vdc(j + 1) - 0.5) * 2.6 + (rnd() - 0.5) * 0.3;
-      const start = f * rnd() * 0.25, L = f * (0.32 + rnd() * 0.22);
-      out.push({ bx: cx + Math.cos(a) * start, by: cy + Math.sin(a) * start, a, L });
+      const start = f * rnd() * 0.4;
+      out.push({ bx: cx + Math.cos(a) * start, by: cy + Math.sin(a) * start, a });
     }
     return out;
   },
   // Loose cluster: a few small rosettes with gaps between them.
-  (f, rnd, s) => {
+  (f, rnd, density) => {
     const out = [], k = 3 + Math.floor(rnd() * 2), a0 = rnd() * Math.PI * 2;
     for (let c = 0; c < k; c++) {
       const ca = a0 + (c / k) * Math.PI * 2 + (rnd() - 0.5) * 0.6, cr = f * (0.17 + rnd() * 0.08);
       const cx = f / 2 + Math.cos(ca) * cr, cy = f / 2 + Math.sin(ca) * cr;
-      const m = Math.round(8 * density(s));
+      const m = Math.round(8 * density);
       for (let j = 0; j < m; j++) {
         const a = j * 2.39996 + rnd() * 0.8;
-        out.push({ bx: cx, by: cy, a, L: f * (0.2 + rnd() * 0.1) });
+        out.push({ bx: cx, by: cy, a });
       }
     }
     return out;
   },
 ];
 
-/** More leaves of slender shapes, fewer of round ones: every picture covers about as much of its frame. */
-const density = (s) => (0.5 / s.w) ** 0.75;
-
 const vdc = (i) => { let v = 0, f = 0.5; for (; i > 0; i >>= 1, f /= 2) if (i & 1) v += f; return v; };
 
-/** Shorten a leaf (keeping its stalk) until its tip and flanks stay inside the frame. */
-function fit(l, f, margin) {
-  const inside = (x, y) => x >= margin && y >= margin && x <= f - margin && y <= f - margin;
-  for (let i = 0; i < 12; i++) {
-    const tx = l.bx + l.dx * l.L, ty = l.by + l.dy * l.L, mx = l.bx + l.dx * l.L * 0.5, my = l.by + l.dy * l.L * 0.5;
-    const hw = l.W / 2;
-    if (inside(tx, ty) && inside(mx - l.dy * hw, my + l.dx * hw) && inside(mx + l.dy * hw, my - l.dx * hw)) return l;
-    l.L *= 0.88;
-    l.W *= 0.88;
-  }
-  return l;
+/** Lay out a tile in pixels; near the gutter, move the whole leaf rather than shortening it. */
+export function layoutLeafClump(picture: number, frame: number) {
+  const rnd = mulberry32(0x1eaf + picture * 7919);
+  const shape = LEAF_SHAPES[Math.floor(picture / CARD_GRID)];
+  const length = frame * 0.3, width = length * shape.w;
+  const density = (0.5 / shape.w) ** 0.75; // more slender leaves for similar coverage
+  const fitBase = (base: number, tipOffset: number, halfFlank: number) => {
+    const inset = frame * 0.04 + Math.abs(halfFlank);
+    return Math.min(frame - inset - Math.max(0, tipOffset), Math.max(inset - Math.min(0, tipOffset), base));
+  };
+  const leaves = ARRANGEMENTS[picture % CARD_GRID](frame, rnd, density).map(({ bx, by, a }) => {
+    const dx = Math.cos(a), dy = Math.sin(a);
+    return { bx: fitBase(bx, dx * length, dy * width / 2), by: fitBase(by, dy * length, dx * width / 2), dx, dy, length, width };
+  });
+  return { shape, leaves };
 }
 
 /**
@@ -121,16 +118,10 @@ function fit(l, f, margin) {
 export function drawLeafClumps(size = CARD_TEXTURE_SIZE) {
   const data = new Uint8Array(size * size * 4);
   const frame = size / CARD_GRID;
-  const margin = frame * 0.04;
   const ink = Math.max(1, frame / 100);
   let sum = 0, n = 0;
   for (let q = 0; q < CARD_PICTURES; q++) {
-    const rnd = mulberry32(0x1eaf + q * 7919);
-    const shape = LEAF_SHAPES[Math.floor(q / CARD_GRID)];
-    const leaves = ARRANGEMENTS[q % CARD_GRID](frame, rnd, shape).map((l) => fit({
-      bx: l.bx, by: l.by, dx: Math.cos(l.a), dy: Math.sin(l.a), L: l.L,
-      W: l.L * (shape.w + (rnd() - 0.5) * 2 * shape.dw),
-    }, frame, margin));
+    const { shape, leaves } = layoutLeafClump(q, frame);
     const ox = (q % CARD_GRID) * frame, oy = Math.floor(q / CARD_GRID) * frame;
     for (let y = 0; y < frame; y++) {
       for (let x = 0; x < frame; x++) {
@@ -138,10 +129,10 @@ export function drawLeafClumps(size = CARD_TEXTURE_SIZE) {
         for (let j = leaves.length - 1; j >= 0; j--) {
           const l = leaves[j];
           const px = x + 0.5 - l.bx, py = y + 0.5 - l.by;
-          const u = (px * l.dx + py * l.dy) / l.L;
+          const u = (px * l.dx + py * l.dy) / l.length;
           if (u <= 0 || u >= 1) continue;
           const v = -px * l.dy + py * l.dx;
-          const hw = (l.W / 2) * Math.sin(Math.PI * u ** shape.skew) ** shape.p;
+          const hw = (l.width / 2) * Math.sin(Math.PI * u ** shape.skew) ** shape.p;
           const edge = hw - Math.abs(v);
           if (edge <= 0) continue;
           if (edge < ink) shade = 0.3; // ink outline
