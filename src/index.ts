@@ -19,6 +19,7 @@ export {
 export {
   Wall, Door, Window, GlassDoor, Column, Roof, Chimney, Stairs, Railing, Balcony, Grass, BirdsNest, Flower,
 } from './models/Parts.ts';
+export type { StairsOptions } from './models/Parts.ts';
 export {
   TEXTURE_KINDS, TEXTURE_VARIANTS, pickVariant, getTexture, textureMean, pooledMaterial, preloadTextures, disposeTextures,
 } from './textures/index.ts';

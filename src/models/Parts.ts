@@ -1,5 +1,8 @@
 import { BoxGeometry, CylinderGeometry, ConeGeometry, SphereGeometry, ExtrudeGeometry, Shape, Vector2 } from 'three';
 import { Vector3, Quaternion } from 'three';
+import type { Material } from 'three';
+import { solid } from './medievalParts.ts';
+import type { MedievalOptions, XYZ } from './medievalParts.ts';
 
 const up = () => new Vector3(0, 1, 0);
 import { WorldModel, MergeBuilder, shared, material } from '../WorldModel.ts';
@@ -140,17 +143,97 @@ export class Chimney extends WorldModel {
   }
 }
 
-/** Straight flight of stone steps rising towards -Z; `steps` count, each `rise` high. */
+export interface StairsOptions extends MedievalOptions {
+  steps?: number;
+  width?: number;
+  rise?: number;
+  run?: number;
+  material?: 'wood' | 'stone';
+  railing?: boolean;
+  railingMaterial?: 'wood' | 'stone';
+}
+
+/** Straight flight rising towards -Z, with masonry or open timber steps and optional side railings. */
 export class Stairs extends WorldModel {
-  constructor({ steps = 7, width = 1.4, rise = 0.2, run = 0.35, ...o }: any = {}) {
+  constructor({
+    steps = 7, width = 1.4, rise = 0.2, run = 0.35,
+    material: stepMaterial = 'stone', railing = false, railingMaterial = 'wood', ...o
+  }: StairsOptions = {}) {
     super('Stairs', o);
+    if (!Number.isSafeInteger(steps) || steps < 1) throw new RangeError('Stairs steps must be a positive integer');
+    for (const [name, value] of Object.entries({ width, rise, run })) {
+      if (!Number.isFinite(value) || value <= 0) throw new RangeError(`Stairs ${name} must be positive and finite`);
+    }
+    if (stepMaterial !== 'wood' && stepMaterial !== 'stone') throw new RangeError('Stairs material must be wood or stone');
+    if (railingMaterial !== 'wood' && railingMaterial !== 'stone') throw new RangeError('Stairs railingMaterial must be wood or stone');
+    if (typeof railing !== 'boolean') throw new TypeError('Stairs railing must be a boolean');
     const b = new MergeBuilder();
-    const stone = this.surface('stone');
+    const surface = this.surface(stepMaterial === 'wood' ? 'planks' : 'stone');
+    const treadThickness = Math.min(0.06, rise * 0.3);
+    const timberWidth = Math.min(this.detailRand(0.1, 0.14), width * 0.12, rise * 0.45, run * 0.35);
+    const sideX = width / 2 + timberWidth / 2;
+    const addPart = (mat: Material, position: XYZ, size: XYZ, tag: string, quaternion?: Quaternion) =>
+      solid(this, b, mat, position, size, tag, this.detailRand(0.9, 1.05), quaternion);
+    const addBeam = (mat: Material, from: XYZ, to: XYZ, thickness: number, depth: number, tag: string) => {
+      const start = new Vector3(...from), end = new Vector3(...to);
+      const direction = end.clone().sub(start);
+      const length = direction.length();
+      const quaternion = new Quaternion().setFromUnitVectors(up(), direction.normalize());
+      addPart(mat, start.add(end).multiplyScalar(0.5).toArray(), [thickness, length, depth], tag, quaternion);
+    };
     for (let i = 0; i < steps; i++) {
       const h = rise * (i + 1);
-      const position = [0, h / 2, -i * run], size = [width, h, run];
-      b.add(box(), stone, { position, scale: size, tint: this.rand(0.93, 1.05) });
+      const thickness = stepMaterial === 'wood' ? treadThickness : h;
+      const position = [0, h - thickness / 2, -i * run], size = [width, thickness, run];
+      b.add(box(), surface, { position, scale: size, tint: this.rand(0.93, 1.05) });
       this.addShape('box', { size }, position, null, 'stairs');
+    }
+    if (stepMaterial === 'wood') {
+      const firstY = rise - treadThickness / 2;
+      const lastY = steps * rise - treadThickness / 2;
+      const lastZ = -(steps - 1) * run;
+      for (const x of [-sideX, sideX]) {
+        if (steps === 1) {
+          addPart(surface, [x, firstY, 0], [timberWidth, timberWidth, run], 'stringer');
+        } else {
+          addBeam(surface, [x, firstY, 0], [x, lastY, lastZ], timberWidth, timberWidth, 'stringer');
+        }
+        for (const i of steps === 1 ? [0] : [0, steps - 1]) {
+          const height = (i + 1) * rise - treadThickness;
+          addPart(surface, [x, height / 2, -i * run], [timberWidth, height, timberWidth], 'leg');
+        }
+      }
+      if (steps > 1) {
+        for (const side of [-1, 1]) {
+          addBeam(surface, [side * sideX, timberWidth / 2, lastZ],
+            [-side * sideX, lastY - timberWidth / 2, lastZ], timberWidth * 0.6, timberWidth * 0.6, 'brace');
+        }
+      }
+    }
+    if (railing) {
+      const railSurface = this.surface(railingMaterial === 'wood' ? 'planks' : 'stone');
+      const railHeight = 0.9;
+      const postWidth = Math.min(railingMaterial === 'wood' ? 0.09 : 0.16, width * 0.15, run * 0.5);
+      const railWidth = postWidth * 0.75;
+      const railX = stepMaterial === 'wood' ? sideX : width / 2 - postWidth / 2;
+      // Post spacing stays bounded even on long flights; both landings remain open.
+      const postIntervals = Math.max(1, Math.min(steps - 1, Math.ceil((steps - 1) * run / 0.7)));
+      for (const x of [-railX, railX]) {
+        for (let i = 0; i <= postIntervals; i++) {
+          if (steps === 1 && i > 0) continue;
+          const step = Math.round(i * (steps - 1) / postIntervals);
+          const base = (step + 1) * rise;
+          addPart(railSurface, [x, base + railHeight / 2, -step * run], [postWidth, railHeight, postWidth], 'railing-post');
+        }
+        for (const height of [railHeight * 0.4, railHeight]) {
+          if (steps === 1) {
+            addPart(railSurface, [x, rise + height, 0], [railWidth, railWidth, run], 'railing');
+          } else {
+            addBeam(railSurface, [x, rise + height, 0], [x, steps * rise + height, -(steps - 1) * run],
+              railWidth, railWidth, 'railing');
+          }
+        }
+      }
     }
     b.build(this);
   }

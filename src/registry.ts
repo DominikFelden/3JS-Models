@@ -112,7 +112,16 @@ const unsorted = [
   { name: 'Roof (flat)', create: (o) => new Roof({ ...base(o), type: 'flat' }) },
   { name: 'Roof (gable)', create: (o) => new Roof({ ...base(o), type: 'gable' }) },
   { name: 'Roof (hip)', create: (o) => new Roof({ ...base(o), type: 'hip' }) },
-  { name: 'Stairs', create: (o) => new Stairs(base(o)) },
+  {
+    name: 'Stairs',
+    params: [
+      { key: 'steps', label: 'Steps', type: 'range', min: 1, max: 32, step: 1, value: 7 },
+      { key: 'material', label: 'Step material', type: 'select', value: 'stone', options: [['stone', 'Stone'], ['wood', 'Wood']] },
+      { ...ON_OFF('railing', 'Railing'), value: 'off' },
+      { key: 'railingMaterial', label: 'Railing material', type: 'select', value: 'wood', options: [['wood', 'Wood'], ['stone', 'Stone']] },
+    ],
+    create: (o) => new Stairs({ ...base(o), steps: o.steps, material: o.material, railing: o.railing === 'on', railingMaterial: o.railingMaterial }),
+  },
   { name: 'Wall', create: (o) => new Wall(base(o)) },
   { name: 'Wall (brick)', create: (o) => new Wall({ ...base(o), surface: 'brick' }) },
   { name: 'Window', create: (o) => new Window(base(o)) },

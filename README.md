@@ -95,6 +95,15 @@ Tree style options (all trees, optional, otherwise seed-driven): `trunkHeight`, 
 
 All models are built only from ThreeJS primitives with low segment counts and shared geometries/materials (cached per model type, or per seed for rocks). Their surfaces wear a small pool of shared, hand-drawn textures (see [Textures](#textures)). Creating 1000 trees therefore costs 1000 small `Mesh` objects but no extra GPU buffers and no extra textures. For very large forests consider `InstancedMesh` in your game.
 
+### Stairs
+`Stairs` accepts `steps` (positive integer, default 7), `width` (1.4), `rise` (0.2 per step), `run` (0.35 per step), `material` (`'stone'` default or `'wood'`), `railing` (false by default), and independent `railingMaterial` (`'wood'` default or `'stone'`). Dimensions must be positive and finite. The viewer exposes step count, step material, railing on/off and railing material.
+
+Stone steps remain solid masonry. Wooden steps are thin, open treads attached to timber side stringers, supported by legs and rear cross-braces like the watchtower. Railings follow the incline on both sides without closing either landing. Geometry is merged per material (at most two meshes); individual `stairs`, `stringer`, `leg`, `brace`, `railing-post` and oriented `railing` boxes expose the visible construction without filling the open space beneath the treads.
+
+```js
+new Stairs({ seed: 7, steps: 12, material: 'wood', railing: true, railingMaterial: 'stone' });
+```
+
 ## Complexity, randomness and seeds
 Trees and castles take a `complexity` option (integer, clamped to the model's range; invalid values fall back to the default):
 ```js
