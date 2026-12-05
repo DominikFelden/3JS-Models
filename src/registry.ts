@@ -12,6 +12,8 @@ import {
   PalisadeWall, PalisadeGate, LogStore,
 } from './index.ts';
 
+const SIZE_PARAM = { key: 'size', label: 'Size', type: 'range', min: 0.1, max: 5, step: 0.05, value: 1 };
+
 /** Tree controls shown in the viewer's parameter modal (`key` = model option). Colours default to `null`: the picked texture's own colours. */
 const TREE_PARAMS = [
   { key: 'trunkHeight', label: 'Trunk height', type: 'range', min: 0.5, max: 2, step: 0.05, value: 1 },
@@ -31,11 +33,12 @@ const LEAF_TYPE_PARAM = {
 
 /**
  * Models listed in the viewer menu (grouped into categories, then sorted alphabetically automatically). Add new models here.
- * `create(opts)` receives `{ complexity, seed, textures }` from the viewer (`textures` pins
+ * `create(opts)` receives `{ complexity, seed, size, textures }` from the viewer (`textures` pins
  * texture variants, `{kind: 0..4}`; pass it on to the model).
  * `complexity: { max, value }` makes the viewer show a complexity slider.
  * `params` lists extra controls (range / select / color) for the viewer's parameter modal; their
- * values are passed to `create` under their `key`. A colour with `value: null` is "auto" (not set).
+ * values are passed to `create` under their `key`. Size is added to every entry automatically.
+ * A colour with `value: null` is "auto" (not set).
  * `fog: [near, far]` widens the viewer's fog for big scenes (default [80, 300]).
  * `create` also receives the viewer's `renderer` (used to bake forest impostors).
  * (`seed` is undefined for a fresh random model, or a number to rebuild one.)
@@ -66,7 +69,7 @@ const FOREST_COMPLEXITY = { max: MAX_STYLIZED_COMPLEXITY, value: STYLIZED_FOREST
 function forest(o) {
   const meadowType = o.meadowType ?? 'simple';
   const f = new Forest({
-    seed: o.seed, count: o.count, area: o.area, treeType: o.treeType, sizeVariety: o.sizeVariety,
+    seed: o.seed, size: o.size, count: o.count, area: o.area, treeType: o.treeType, sizeVariety: o.sizeVariety,
     complexity: o.treeType === 'leaf' ? null : o.complexity, // the slider covers the stylized trees; leaf trees keep their levels
     lod: o.lod !== 'off', impostors: o.impostors !== 'off', canopy: o.canopy !== 'off',
     meadow: meadowType !== 'off',
@@ -77,7 +80,7 @@ function forest(o) {
   (f as any).autoDetail = o.autoDetail !== 'off';
   return f;
 }
-const base = (o) => ({ seed: o.seed, textures: o.textures });
+const base = (o) => ({ seed: o.seed, size: o.size, textures: o.textures });
 const unsorted = [
   { name: 'Leaf-Tree', complexity: { max: MAX_TREE_COMPLEXITY, value: 4 }, params: [LEAF_TYPE_PARAM, ...TREE_PARAMS], create: (o) => new LeafTree(o) },
   { name: 'Stylized-Tree', complexity: { max: MAX_STYLIZED_COMPLEXITY, value: 2 }, params: [...TREE_PARAMS, LEADER_PARAM], create: (o) => new StylizedTree({ ...o, leader: { on: true, off: false }[o.leader] }) },
@@ -214,5 +217,5 @@ const byCategoryThenName = (a, b) =>
   || (b.name === FIRST_MODEL ? 1 : 0) - (a.name === FIRST_MODEL ? 1 : 0)
   || byName(a, b);
 export const models = unsorted
-  .map((m) => ({ ...m, category: NATURE_MODELS.has(m.name) ? CATEGORIES[0] : CATEGORIES[1] }))
+  .map((m) => ({ ...m, params: [SIZE_PARAM, ...(m.params ?? [])], category: NATURE_MODELS.has(m.name) ? CATEGORIES[0] : CATEGORIES[1] }))
   .sort(byCategoryThenName);
