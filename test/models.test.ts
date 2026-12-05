@@ -73,6 +73,93 @@ test('position, size and rotation are applied to colliders', () => {
   assert.ok(near(trunk.radius, 0.8 * t.tw) && near(trunk.height, 4 * t.th));
 });
 
+test('Stairs supports open timber treads and independently selected side railings', () => {
+  for (const steps of [1, 7, 12]) for (const material of ['wood', 'stone']) for (const railingMaterial of ['wood', 'stone']) {
+    const options = { seed: 7, steps, material, railing: true, railingMaterial, width: 1.6, rise: 0.25, run: 0.4 };
+    const model = new Stairs(options);
+    const colliders = model.getColliders(), tags = model.getColliderTags();
+    const tagged = (tag) => colliders.filter((_, i) => tags[i] === tag);
+    const treads = tagged('stairs');
+    assert.equal(treads.length, steps);
+    treads.forEach((tread, i) => {
+      assert.ok(near(tread.position[2], -i * options.run));
+      assert.ok(near(tread.position[1] + tread.size[1] / 2, (i + 1) * options.rise));
+      assert.ok(near(tread.size[1], material === 'wood' ? 0.06 : (i + 1) * options.rise));
+    });
+    assert.equal(tagged('stringer').length, material === 'wood' ? 2 : 0);
+    assert.equal(tagged('leg').length, material === 'wood' ? (steps === 1 ? 2 : 4) : 0);
+    assert.equal(tagged('brace').length, material === 'wood' && steps > 1 ? 2 : 0);
+    assert.equal(tagged('railing').length, 4);
+    assert.ok(tagged('railing-post').length >= 2);
+    for (const rail of tagged('railing')) {
+      assert.ok(Math.abs(rail.position[0]) - rail.size[0] / 2 > 0.6, 'rails leave the walking path clear');
+      const direction = new Vector3(0, 1, 0).applyQuaternion(new Quaternion(...rail.quaternion));
+      if (steps > 1) {
+        assert.ok(near(direction.y / -direction.z, options.rise / options.run), 'rails follow the stair incline');
+      }
+    }
+    if (material === 'wood') {
+      const underTread = new Vector3(0, steps * options.rise / 2, -(steps - 1) * options.run + options.run * 0.3);
+      assert.ok(colliders.every((collider) => {
+        const point = underTread.clone().sub(new Vector3(...collider.position))
+          .applyQuaternion(new Quaternion(...collider.quaternion).invert());
+        return point.toArray().some((v, axis) => Math.abs(v) > collider.size[axis] / 2);
+      }), 'space below the upper tread stays open');
+    }
+    assert.ok(model.children.length <= 2, 'parts merge into at most two material meshes');
+    assert.deepStrictEqual(colliders, new Stairs(options).getColliders());
+    // Every rendered box has its own matching oriented collider, including the braces and handrails.
+    let renderedBoxes = 0;
+    for (const mesh of model.children) {
+      const vertices = mesh.geometry.attributes.position;
+      for (let offset = 0; offset < vertices.count; offset += 24) {
+        renderedBoxes++;
+        assert.ok(colliders.some((collider) => {
+          const inverse = new Quaternion(...collider.quaternion).invert();
+          const bounds = new Box3();
+          for (let i = offset; i < offset + 24; i++) {
+            bounds.expandByPoint(new Vector3().fromBufferAttribute(vertices, i)
+              .sub(new Vector3(...collider.position)).applyQuaternion(inverse));
+          }
+          return bounds.min.toArray().every((v, axis) => Math.abs(v + collider.size[axis] / 2) < 1e-5)
+            && bounds.max.toArray().every((v, axis) => Math.abs(v - collider.size[axis] / 2) < 1e-5);
+        }), 'rendered box and collider have the same extent and orientation');
+      }
+    }
+    assert.equal(renderedBoxes, colliders.length);
+    const unrailed = new Stairs({ ...options, railing: false });
+    assert.ok(unrailed.getColliderTags().every((tag) => !tag.startsWith('railing')));
+    assert.deepStrictEqual(unrailed.getColliders(), colliders.filter((_, i) => !tags[i].startsWith('railing')));
+  }
+});
+
+test('Stairs rejects invalid step counts, dimensions and material options', () => {
+  for (const steps of [0, -1, 1.5, NaN, Infinity]) assert.throws(() => new Stairs({ steps }), RangeError);
+  for (const dimension of ['width', 'rise', 'run']) {
+    for (const value of [0, -1, NaN, Infinity]) assert.throws(() => new Stairs({ [dimension]: value }), RangeError);
+  }
+  assert.throws(() => new Stairs({ material: 'iron' }), RangeError);
+  assert.throws(() => new Stairs({ railingMaterial: 'iron' }), RangeError);
+  assert.throws(() => new Stairs({ railing: 'off' }), TypeError);
+});
+
+test('Stairs seeded visuals repeat and viewer controls reach the model', () => {
+  const options = { seed: 42, steps: 5, material: 'wood', railing: true, railingMaterial: 'stone' };
+  const a = new Stairs(options), b = new Stairs(options), c = new Stairs({ ...options, seed: 43 });
+  const visualSignature = (model) => model.children.map((mesh) => ({
+    position: Array.from(mesh.geometry.attributes.position.array),
+    color: Array.from(mesh.geometry.attributes.color.array),
+  }));
+  assert.deepStrictEqual(visualSignature(a), visualSignature(b));
+  assert.notDeepStrictEqual(visualSignature(a), visualSignature(c));
+  const entry = models.find((model) => model.name === 'Stairs');
+  const defaults = Object.fromEntries(entry.params.map((param) => [param.key, param.value]));
+  assert.deepStrictEqual(entry.create({ ...defaults, seed: 42 }).getColliders(), new Stairs({ seed: 42 }).getColliders());
+  assert.deepStrictEqual(entry.create({ ...defaults, ...options, railing: 'on' }).getColliders(), a.getColliders());
+  assert.deepStrictEqual(entry.create({ ...defaults, ...options, railing: 'off' }).getColliders(),
+    new Stairs({ ...options, railing: false }).getColliders());
+});
+
 test('rotation rotates offset shapes (Castle tower)', () => {
   const plain = new Castle({ seed: 5 });
   const turned = new Castle({ seed: 5, rotation: Math.PI / 2 });
