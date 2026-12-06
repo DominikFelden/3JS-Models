@@ -1,8 +1,9 @@
-import { CylinderGeometry, IcosahedronGeometry, Mesh, MeshBasicMaterial, Quaternion, Vector3, Color } from 'three';
+import { CylinderGeometry, IcosahedronGeometry, LatheGeometry, Mesh, MeshBasicMaterial, Quaternion, Vector2, Vector3, Color } from 'three';
 import { WorldModel, MergeBuilder, shared, mulberry32 } from '../WorldModel.ts';
 import { treeStyle, lsystem, runTurtle } from './branching.ts';
 import { pooledMaterial, textureMean } from '../textures/pool.ts';
 import { leafCardMaterial, leafCardGeometry, CARD_GRID } from './leafCards.ts';
+import { StylizedTrunk } from './stylizedTrunk.ts';
 
 /** Highest StylizedTree complexity. */
 export const MAX_STYLIZED_COMPLEXITY = 10;
@@ -35,10 +36,38 @@ export const LEADER_SHARE = 0.5;
 const TRUNK_TAPER = 0.8;
 /** Leader trees have a taller crown (radius y factor): their branch tiers need the room. */
 const LEADER_CROWN = 1.3;
+/**
+ * Light-seeking crown: every tree reaches a little towards one side, as if it grew at the edge of a
+ * clearing. Strength (share of the crown radius) is drawn per seed from this range.
+ */
+const LEAN_STRENGTH = [0.2, 0.45];
+/** Every clump drifts this much (times strength) towards the light, so the crown sits off the trunk. */
+const LEAN_DRIFT = 0.25;
+/** Clumps on the shaded side are pulled in this much less than the sunny side is pushed out. */
+const LEAN_SHADE = 0.6;
+/** Clumps on the sunny side also rise a little (share of the vertical crown radius, times strength). */
+const LEAN_LIFT = 0.35;
+/** The single crown (complexity 0..4) moves as one, by about the mean drift of the branched clumps. */
+const SINGLE_CROWN_LEAN = 0.45;
 
 const Y = new Vector3(0, 1, 0);
 const vdc = (i) => { let v = 0, f = 0.5; for (; i > 0; i >>= 1, f /= 2) if (i & 1) v += f; return v; };
 const ellipsoidNormal = (p, c, r, out) => out.set((p.x - c.x) / r.x ** 2, (p.y - c.y) / r.y ** 2, (p.z - c.z) / r.z ** 2).normalize();
+
+type Limb = { a: number; h: number; tip: Vector3; start: Vector3; rad: number; s: number; G: number; side?: boolean };
+
+/** Share the cross-section lost to the leader's taper among its side branches. */
+const sideBranchRadius = (parentRadius: number, branchCount: number) => parentRadius * Math.sqrt((1 - TRUNK_TAPER ** 2) / branchCount);
+
+/** The limb itself forms a short shoulder, rather than sitting on a separate bark bulb. */
+function sideLimbGeometry() {
+  return shared('stylized:sideLimb', () => {
+    const g = new LatheGeometry([new Vector2(1, 0), new Vector2(0.81, 0.2), new Vector2(0.6, 1)], 5);
+    const { uv, position } = g.attributes;
+    for (let i = 0; i < uv.count; i++) uv.setY(i, position.getY(i)); // grain follows length, not ring number
+    return g;
+  });
+}
 
 /**
  * Stylized tree for big forests and mobile: the illusion of leaves instead of
@@ -73,17 +102,26 @@ const ellipsoidNormal = (p, c, r, out) => out.set((p.x - c.x) / r.x ** 2, (p.y -
  *   All complexities of a seed share the same crown envelope (`crown`), so
  *   detail levels blend into each other.
  *
+ * A gently bent trunk opens into 3-5 tapered roots. The painted bark follows
+ * one surface through the flare; stouter shafts have more exposed roots.
  * Leader trees (`leader`, half of the seeds, `LEADER_SHARE`): the trunk does
  * not end at the first branches but continues through a taller crown. From 5
- * on, 2-3 tiers of side branches leave it (2-3 per tier, bark collars smooth
- * the joints); after every tier the trunk is a little thinner (seamless taper)
+ * on, 2-3 tiers of slim side branches leave it at staggered heights (2-3
+ * per tier); after every tier the trunk is a little thinner (seamless taper)
  * and the branches higher up are shorter and carry smaller clumps, until the
  * trunk finally splits into 2-3 limbs and ends in a top clump. Every branch and
- * twig ends in leaves. Other seeds build exactly the same trees as before.
+ * twig ends in leaves.
  *
- * Cost: ~730 triangles at 2, ~850 at 5, ~1300 at 6, ~3000 at 8, ~6500 at 10;
- * leader trees ~1.8x as many from 5 on (more branches and clumps);
- * always 3 draw calls (bark, blobs, cards).
+ * The crown reaches towards the light on the side the upper trunk leans to
+ * (`canopyLean`, strength from the seed): sunny-side clumps grow further out
+ * and a little higher, shaded ones stay closer to the trunk. Each clump moves
+ * together with its own core blob, card shell and branch tip, so cores stay
+ * hidden; the single crown (0..4) moves as a whole. Shapes, counts and
+ * textures of a seed stay the same.
+ *
+ * Split tree, seed 9: ~820 triangles at 2, ~870 at 5, ~1300 at 6, ~3300 at 8,
+ * ~6500 at 10; leader trees have more branches and clumps from 5 on.
+ * At most 3 visible draw calls (bark, blobs, cards).
  *
  * lowPoly: true gives a cheap version of the same tree for mid distances:
  * 20-sided blobs, capless branches and 60% of the cards (same size, the dark
@@ -96,7 +134,8 @@ const ellipsoidNormal = (p, c, r, out) => out.set((p.x - c.x) / r.x ** 2, (p.y -
  * whether the trunk continues through the crown. Options as the other trees:
  * trunkHeight, trunkThickness, leafSize (card size factor), trunkColor, leafColor.
  *
- * Colliders: 'trunk' and 'branch' cylinders and a 'foliage' hull per blob.
+ * Colliders: 'trunk' cylinders along the bend and convex hulls for the roots,
+ * 'branch' cylinders along the limbs, and a 'foliage' hull per blob.
  * `crown` holds the overall crown ellipsoid { center, radii }.
  */
 export class StylizedTree extends WorldModel {
@@ -110,13 +149,14 @@ export class StylizedTree extends WorldModel {
   declare leader: boolean;
   declare _branches: any;
   declare _tiers: any;
+  declare canopyLean: { direction: Vector3; strength: number };
   constructor(options: any = {}) {
     super('StylizedTree', options);
     this.complexity = WorldModel.clampInt(options.complexity, 0, MAX_STYLIZED_COMPLEXITY, 2);
     this.lowPoly = !!options.lowPoly;
     const rnd = this.random;
     const st = treeStyle(options);
-    const bark = this.surface('bark', st.trunkColor, false);
+    const bark = pooledMaterial('bark', this.variant('bark'), { color: st.trunkColor ?? null, flatShading: false, roughness: 0.95 });
     const foliage = this.variant('foliage');
     const core = pooledMaterial('foliage', foliage, { color: st.leafColor ?? null, flatShading: false, vertexColors: true, roughness: 1 });
     const leafColor = st.leafColor !== undefined ? new Color(st.leafColor) : textureMean('foliage', foliage);
@@ -145,20 +185,48 @@ export class StylizedTree extends WorldModel {
     // Branched trees split at the trunk top (`forkY`): every limb grows out of it.
     const forkY = H * 0.9;
     const trunkTop = branched ? forkY : H + radii.y * 0.5;
-    this.addShape('cylinder', { radius: 0.26 * tw, height: trunkTop }, [0, trunkTop / 2, 0], null, 'trunk');
-    this.addShape('cylinder', { radius: 0.42 * tw, height: 0.4 }, [0, 0.2, 0], null, 'trunk');
-    b.add(shared('stylized:trunk', () => new CylinderGeometry(0.16, 0.26, 1, 7)), bark, { position: [0, trunkTop / 2, 0], scale: [tw, trunkTop, tw] });
-    b.add(shared('stylized:flare', () => new CylinderGeometry(0.24, 0.42, 0.4, 7)), bark, { position: [0, 0.2, 0], scale: [tw, 1, tw] });
+    const trunk = new StylizedTrunk(this, forkY, trunkTop, tw);
+    // Light-seeking lean, from its own stream so every other draw (shapes, textures, details) stays put.
+    // The crown reaches the way the trunk already sits at the fork, so trunk and crown tell the same story.
+    const towardLight = trunk.leanDirection;
+    const leanStrength = LEAN_STRENGTH[0] + (LEAN_STRENGTH[1] - LEAN_STRENGTH[0]) * mulberry32(this.seed ^ 0x119b7)();
+    this.canopyLean = { direction: towardLight.clone(), strength: leanStrength };
+    const crownRadius = (radii.x + radii.z) / 2;
+    /**
+     * Where a leaf clump at `p` grows on the leaning crown: all drift a little towards the light,
+     * the sunny side (`side` > 0, in crown radii) reaches further out and up, the shaded side is
+     * pulled gently in. Only skeleton points are moved (limb tips, clump centres); each clump's
+     * core and cards are built round its moved centre, so the cards keep hiding the core.
+     */
+    const reachForLight = (p: Vector3) => {
+      const side = ((p.x - C.x) * towardLight.x + (p.z - C.z) * towardLight.z) / crownRadius;
+      const sunny = Math.max(0, side), shaded = Math.max(0, -side);
+      return p.clone()
+        .addScaledVector(towardLight, leanStrength * crownRadius * (LEAN_DRIFT + sunny - LEAN_SHADE * shaded))
+        .addScaledVector(Y, leanStrength * radii.y * LEAN_LIFT * sunny);
+    };
+    // A non-rigid stretch of the single crown would pull its card shell off its blobs: move it whole.
+    const singleCrownShift = towardLight.clone().multiplyScalar(leanStrength * crownRadius * SINGLE_CROWN_LEAN);
+    // Leaf normals are lit round the leaning crown's middle, not the trunk axis.
+    this.crown.center.add(singleCrownShift);
+    const a0 = rnd() * Math.PI * 2;
+    const G = this.complexity - 5; // twig generations per limb
+    const limbs: Limb[] = [];
+    let splitY = forkY, splitR = trunk.radiusAt(forkY);
+    if (branched && this.leader) {
+      ({ splitY, splitR } = this._leaderLimbs(limbs, { forkY, C, radii, a0, G, trunk }));
+    }
+    trunk.build(this, b, bark, this.lowPoly);
     // lowPoly limbs drop the end caps: bases sit inside the parent, tips end in a knot or a clump.
     const limb = shared(this.lowPoly ? 'stylized:limbOpen' : 'stylized:limb', () => { const g = new CylinderGeometry(0.6, 1, 1, 5, 1, this.lowPoly); g.translate(0, 0.5, 0); return g; });
     this._branches = [];
-    const branch = (from, to, r, tag = 'branch') => {
+    const branch = (from, to, r, tag = 'branch', side = false) => {
       const d = to.clone().sub(from);
       if (d.lengthSq() < 1e-8) return;
       this._branches.push({ from: from.clone(), to: to.clone(), r });
       const height = d.length();
       const rotation = new Quaternion().setFromUnitVectors(Y, d.clone().normalize());
-      b.add(limb, bark, { position: from.toArray(), quaternion: rotation, scale: [r, height, r] });
+      b.add(side ? sideLimbGeometry() : limb, bark, { position: from.toArray(), quaternion: rotation, scale: [r, height, r] });
       this.addShape('cylinder', { radius: r, height }, from.clone().lerp(to, 0.5).toArray(), rotation, tag);
     };
     const blob1 = shared('stylized:blob', () => new IcosahedronGeometry(1, 1));
@@ -181,8 +249,6 @@ export class StylizedTree extends WorldModel {
       const points = foliageHull.map((point: Vector3) => point.clone().multiply(r).applyAxisAngle(Y, yaw).add(center).toArray());
       this.addShape('convex', { points }, [0, 0, 0], null, 'foliage');
     };
-    const a0 = rnd() * Math.PI * 2;
-
     // Leaf clumps: { center, radii, n (cards) or size (card size) }. Each has a small dark core blob
     // deep inside a shell of leaf cards, so from every side (also from below and above) only leaves show.
     // A clump needs `needed` cards of `cardSize` to hide its core; with fewer (`cover` < 1) its core
@@ -197,33 +263,32 @@ export class StylizedTree extends WorldModel {
       crowns.push({ center, radii: r, n });
     };
     if (!branched) {
+      const crownCenter = C.clone().add(singleCrownShift);
       for (let i = 0; i < 3; i++) {
         const a = a0 + (i / 3) * Math.PI * 2 + (rnd() - 0.5) * 0.6;
         const dir = new Vector3(Math.cos(a) * 0.8, 1, Math.sin(a) * 0.8).normalize();
-        const from = new Vector3(0, H * this.rand(0.8, 0.95), 0);
-        branch(from, from.clone().addScaledVector(dir, radii.y * 0.95), 0.09 * tw);
+        const y = H * this.rand(0.8, 0.95);
+        const radius = this.leader ? sideBranchRadius(trunk.radiusAt(y), 3) : 0.09 * tw;
+        branch(trunk.centerAt(y), new Vector3(0, y, 0).addScaledVector(dir, radii.y * 0.95).add(singleCrownShift), radius);
       }
       const n = Math.ceil(needed(radii) * STYLIZED_COVER[Math.min(this.complexity, 4)] * (this.lowPoly ? LOW_POLY_COVER : 1));
       const deep = coreScale(STYLIZED_COVER[Math.min(this.complexity, 4)]), dark = n > 0 ? 0.2 : 0;
       // Core: one big blob and a ring of smaller ones, darker inside the crown.
-      addBlob(C, radii.clone().multiplyScalar(0.72 * deep), this._tint(0.45, 0.8 - dark));
+      addBlob(crownCenter, radii.clone().multiplyScalar(0.72 * deep), this._tint(0.45, 0.8 - dark));
       const blobs = 5 + (rnd() < 0.5 ? 1 : 0);
       for (let i = 0; i < blobs; i++) {
         const a = a0 + (i / blobs) * Math.PI * 2 + (rnd() - 0.5) * 0.7;
         const h = this.rand(-0.35, 0.55);
         const d = new Vector3(Math.cos(a) * Math.sqrt(1 - h * h), h, Math.sin(a) * Math.sqrt(1 - h * h));
         const s = this.rand(0.42, 0.55);
-        addBlob(C.clone().add(d.clone().multiply(radii).multiplyScalar(0.45 * deep)), radii.clone().multiplyScalar(s * deep), this._tint(0.5 + 0.5 * h, 0.85 - dark), a);
+        addBlob(crownCenter.clone().add(d.clone().multiply(radii).multiplyScalar(0.45 * deep)), radii.clone().multiplyScalar(s * deep), this._tint(0.5 + 0.5 * h, 0.85 - dark), a);
       }
-      crowns.push({ center: C, radii, n });
+      crowns.push({ center: crownCenter, radii, n });
       this._subCrowns = null;
     } else {
       // Limbs are drawn first, so complexity 6 forks the same limbs as complexity 5. A limb is
       // { a, h, tip, start, rad (base radius), s (clump size, 1 = a limb of the split trunk), G }.
       const twigs = this.complexity >= 6;
-      const G = this.complexity - 5; // twig generations (L-system iterations) per limb
-      const limbs = [];
-      let splitY = forkY, splitR = 0.16 * tw;
       if (!this.leader) {
         const n1 = rnd() < 0.5 ? 3 : 4;
         for (let i = 0; i < n1; i++) {
@@ -233,23 +298,23 @@ export class StylizedTree extends WorldModel {
           const tip = C.clone().add(new Vector3(Math.cos(a) * ring, h, Math.sin(a) * ring).multiply(radii).multiplyScalar(this.rand(0.55, 0.68)));
           // Limbs sprout from the rim of the trunk top, slightly staggered in height.
           const drop = (0.95 - this.rand(0.72, 0.95)) * 0.5 * tw;
-          const start = new Vector3(Math.cos(a) * 0.05 * tw, forkY - drop, Math.sin(a) * 0.05 * tw);
+          const start = trunk.attachment(forkY - Math.min(drop, 0.22 * forkY), a, 0.05 * tw);
           limbs.push({ a, h, tip, start, rad: 0.13 * tw, s: 1, G });
         }
-      } else {
-        ({ splitY, splitR } = this._leaderLimbs(limbs, { forkY, C, radii, tw, a0, G, b, bark, blob: blob0 }));
       }
-      knot(new Vector3(0, splitY, 0), this.leader ? splitR * (0.18 / 0.16) : 0.18 * tw, true);
+      // Limbs keep their base on the trunk; only their leafy ends reach for the light.
+      for (const L of limbs) L.tip = reachForLight(L.tip);
+      knot(trunk.centerAt(splitY), splitR * (0.18 / 0.16), true);
       for (const L of limbs) {
         const k = L.rad / (0.13 * tw); // thickness of the limb's twigs and knots, 1 = split-trunk limb
         if (!twigs) {
-          branch(L.start, L.tip, L.rad);
+          branch(L.start, L.tip, L.rad, 'branch', L.side);
           const r = new Vector3(radii.x * 0.5 * L.s, radii.y * 0.52 * L.s, radii.z * 0.5 * L.s).multiplyScalar(this.rand(0.9, 1.1));
           this.skip(1); // was the size of a second blob
           clump(L.tip, r, L.h, L.a);
         } else {
           const fork = L.start.clone().lerp(L.tip, this.rand(0.5, 0.65));
-          branch(L.start, fork, L.rad);
+          branch(L.start, fork, L.rad, 'branch', L.side);
           knot(fork, 0.085 * tw * k);
           this._growTwigs(fork, L, L.G, radii, C, tw * k, branch, clump);
         }
@@ -258,13 +323,13 @@ export class StylizedTree extends WorldModel {
       if (!this.leader) {
         // Inner foliage on a leader from the fork, so the crown is neither hollow between the branch
         // clumps nor lower on top than the single crown.
-        const top = C.clone().add(new Vector3(0, 0.25 * radii.y, 0));
-        branch(new Vector3(0, forkY - 0.05 * tw, 0), top, 0.1 * tw);
+        const top = reachForLight(C.clone().add(new Vector3(0, 0.25 * radii.y, 0)));
+        branch(trunk.centerAt(forkY - 0.05 * tw), top, 0.1 * tw);
         clump(top, radii.clone().multiplyScalar(0.65), 0.25, a0);
       } else {
         // The trunk itself ends in the top clump: no bare leader sticks out of the crown.
-        const top = C.clone().add(new Vector3(0, 0.45 * radii.y, 0));
-        branch(new Vector3(0, splitY - 0.05 * tw, 0), top, splitR * 0.95, 'trunk');
+        const top = reachForLight(C.clone().add(new Vector3(0, 0.45 * radii.y, 0)));
+        branch(trunk.centerAt(splitY - 0.05 * tw), top, splitR * 0.95, 'trunk');
         clump(top, radii.clone().multiplyScalar(0.5), 0.45, a0);
       }
     }
@@ -337,41 +402,37 @@ export class StylizedTree extends WorldModel {
   /**
    * Skeleton of a leader tree, whose trunk continues through the crown: from the first fork
    * (`forkY`) the trunk climbs through 2-3 tiers of side branches to its final split. Every trunk
-   * segment is `TRUNK_TAPER` as thick on top as at its base (open, 7-sided rings that meet exactly),
-   * so the trunk thins after every tier without a step. Side branches get shorter, thinner and carry
-   * smaller clumps towards the top; a bark collar smooths every joint with the trunk. Pushes the side
+   * segment is `TRUNK_TAPER` as thick on top as at its base. Side branches share the cross-sectional
+   * area lost by that taper, so a three-branch tier has thinner limbs than a two-branch tier. Pushes the side
    * branches and the limbs of the final split to `limbs` (fewer twig generations on the side
    * branches); returns the split height and the trunk radius there.
    */
-  _leaderLimbs(limbs, { forkY, C, radii, tw, a0, G, b, bark, blob }) {
-    const seg = shared('stylized:trunkSeg', () => { const g = new CylinderGeometry(TRUNK_TAPER, 1, 1, 7, 1, true); g.translate(0, 0.5, 0); return g; });
+  _leaderLimbs(limbs: Limb[], { forkY, C, radii, a0, G, trunk }: {
+    forkY: number; C: Vector3; radii: Vector3; a0: number; G: number; trunk: StylizedTrunk;
+  }) {
     const tiers = this.random() < 0.5 ? 2 : 3;
     const yTop = C.y + radii.y * this.rand(-0.05, 0.1);
     const ys = [forkY];
     for (let i = 1; i < tiers; i++) ys.push(forkY + ((yTop - forkY) * (i + this.rand(-0.12, 0.12))) / tiers);
     ys.push(yTop);
     this._tiers = [];
-    let r = 0.16 * tw;
+    let r = trunk.radiusAt(forkY);
     for (let i = 0; i < tiers; i++) {
       const y = ys[i], t = i / (tiers - 1); // 0 = lowest tier .. 1 = highest
-      b.add(seg, bark, { position: [0, y, 0], scale: [r, ys[i + 1] - y, r] });
-      this.addShape('cylinder', { radius: r, height: ys[i + 1] - y }, [0, (y + ys[i + 1]) / 2, 0], null, 'trunk');
+      trunk.extend(ys[i + 1], r * TRUNK_TAPER);
       const k = this.random() < 0.35 ? 3 : 2;
+      const stagger = Math.min(1.4 * r, 0.32 * (ys[i + 1] - y), i ? 0.32 * (y - ys[i - 1]) : Infinity);
       let len = 0;
       for (let j = 0; j < k; j++) {
         const a = a0 + i * 2.39996 + (j / k) * Math.PI * 2 + (this.random() - 0.5) * 0.7;
         const out = (0.66 - 0.24 * t) * this.rand(0.9, 1.08); // reach (crown radii): shorter towards the top
         const rise = out * ((radii.x + radii.z) / 2) * this.rand(0.45, 0.75);
-        const start = new Vector3(Math.cos(a) * 0.3 * r, y, Math.sin(a) * 0.3 * r);
+        const joinY = y + stagger * (j / (k - 1) - 0.5 + this.detailRand(-0.07, 0.07));
+        const localRadius = trunk.radiusAt(joinY);
+        const start = trunk.attachment(joinY, a, 0.55 * localRadius);
         const tip = new Vector3(Math.cos(a) * out * radii.x, y + rise, Math.sin(a) * out * radii.z);
-        const rad = r * 0.62;
-        // Collar: an ellipsoid of bark where the branch leaves the trunk, so it grows out smoothly.
-        const d = tip.clone().sub(start).normalize();
-        b.add(blob, bark, {
-          position: start.clone().addScaledVector(d, (0.85 * r) / Math.max(0.4, Math.hypot(d.x, d.z))).toArray(),
-          quaternion: new Quaternion().setFromUnitVectors(Y, d), scale: [rad * 1.45, rad * 2.6, rad * 1.45],
-        });
-        limbs.push({ a, h: (tip.y - C.y) / radii.y, tip, start, rad, s: (0.72 - 0.2 * t) * this.rand(0.92, 1.08), G: Math.max(1, G - 1) });
+        limbs.push({ a, h: (tip.y - C.y) / radii.y, tip, start, rad: sideBranchRadius(localRadius, k), side: true,
+          s: (0.72 - 0.2 * t) * this.rand(0.92, 1.08), G: Math.max(1, G - 1) });
         len += tip.distanceTo(start) / k;
       }
       this._tiers.push({ y, r, len });
@@ -384,7 +445,7 @@ export class StylizedTree extends WorldModel {
       const h = this.rand(0.3, 0.65);
       const ring = Math.sqrt(1 - h * h);
       const tip = C.clone().add(new Vector3(Math.cos(a) * ring, h, Math.sin(a) * ring).multiply(radii).multiplyScalar(this.rand(0.5, 0.62)));
-      const start = new Vector3(Math.cos(a) * 0.3 * r, yTop - this.rand(0, 0.5) * r, Math.sin(a) * 0.3 * r);
+      const start = trunk.attachment(yTop - this.rand(0, 0.5) * r, a, 0.3 * r);
       limbs.push({ a, h, tip, start, rad: r * 0.8, s: 0.8, G });
     }
     return { splitY: yTop, splitR: r };

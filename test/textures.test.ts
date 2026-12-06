@@ -1,12 +1,13 @@
 // @ts-nocheck -- tests poke at untyped internals and three.js object subtypes
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { BufferAttribute, BufferGeometry, BoxGeometry, CylinderGeometry, DataTexture, DoubleSide, FrontSide, MeshStandardMaterial } from 'three';
+import { BufferAttribute, BufferGeometry, BoxGeometry, CylinderGeometry, DataTexture, DoubleSide, FrontSide, MeshStandardMaterial, Vector3 } from 'three';
 import {
   TEXTURE_KINDS, TEXTURE_VARIANTS, pickVariant, getTexture, pooledMaterial, preloadTextures, disposeTextures,
   PineTree, OakTree, LeafTree, Bush, Rock, House, Castle, Wall, Roof, Column, SimpleTree,
 } from '../src/index.ts';
 import { WorldModel, MergeBuilder, mulberry32 } from '../src/WorldModel.ts';
+import { StylizedTrunk } from '../src/models/stylizedTrunk.ts';
 import { projectUV } from '../src/textures/uv.ts';
 import { RECIPES, MAPPING, fallbackColor } from '../src/textures/recipes.ts';
 
@@ -190,6 +191,44 @@ function build(geometry, mat, opts, seed = 1) {
 }
 
 const range = (values) => Math.max(...values) - Math.min(...values);
+
+test('StylizedTree bark grain runs from the root tips through the leader without a restart or scale change', () => {
+  const bark = mapped('cyl', { tile: 1.6, shift: [1, 1] });
+  const columns = (lowPoly) => {
+    const model = new WorldModel('Trunk', { seed: 12 }), builder = new MergeBuilder();
+    const trunk = new StylizedTrunk(model, 2, 2, 1);
+    trunk.extend(3, 0.13);
+    trunk.build(model, builder, bark, lowPoly);
+    builder.build(model);
+    const { position, normal, uv } = model.children[0].geometry.attributes;
+    const strips = new Map();
+    for (let i = 0; i < position.count; i++) {
+      if (Math.abs(normal.getY(i)) === 1) continue; // caps are not part of the side wrap
+      const u = uv.getX(i);
+      if (!strips.has(u)) strips.set(u, []);
+      strips.get(u).push({ point: new Vector3().fromBufferAttribute(position, i), v: uv.getY(i) });
+    }
+    model.dispose();
+    return strips;
+  };
+  const full = columns(false), low = columns(true);
+  const wraps = range([...full.keys()]);
+  assert.ok(wraps >= 0.99 && near(wraps, Math.round(wraps)), 'whole repeats at the angular seam');
+  assert.deepStrictEqual(full.get(Math.min(...full.keys())), full.get(Math.max(...full.keys())), 'seam agrees in position and V');
+  let density;
+  for (const [u, strip] of full) {
+    assert.equal(strip[0].point.y, 0);
+    assert.equal(strip.at(-1).point.y, 3);
+    for (let i = 1; i < strip.length; i++) {
+      const a = strip[i - 1], b = strip[i], slope = (b.v - a.v) / b.point.distanceTo(a.point);
+      density ??= slope;
+      assert.ok(slope > 0 && near(slope, density, 1e-5), 'same bark repeats per unit of surface length');
+    }
+    for (const sample of low.get(u)) assert.ok(strip.some((s) => s.point.equals(sample.point) && near(s.v, sample.v)), 'no sliding grain at LOD handoff');
+  }
+  bark.map.dispose();
+  bark.dispose();
+});
 
 test('MergeBuilder projects UVs so a texture keeps its world size, whatever the part size', () => {
   const front = (g) => {

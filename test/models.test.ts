@@ -1,7 +1,8 @@
 // @ts-nocheck -- tests poke at untyped internals and three.js object subtypes
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { Box3, Group, Mesh, Quaternion, Vector3 } from 'three';
+import { Box3, Group, Line3, Mesh, Quaternion, Vector3 } from 'three';
+import { ConvexHull } from 'three/examples/jsm/math/ConvexHull.js';
 import { Balcony, SimpleTree, Stairs, WorldModel } from '../src/index.ts';
 
 test('SimpleTree instances share geometries and materials', () => {
@@ -974,6 +975,107 @@ test('StylizedTree stature: short and stout .. tall', () => {
   const [ts, tt] = [short, tall].map((t) => t._shapes.find((c) => c.tag === 'trunk'));
   assert.ok(tt.data.height > ts.data.height * 1.8 && tt.data.radius > ts.data.radius);
   [short, tall].forEach((t) => t.dispose());
+});
+
+test('StylizedTree leader side branches stay subordinate, staggered and free of bulbous collars', () => {
+  for (const seed of [9, 12]) {
+    const tree = new StylizedTree({ seed, leader: true, complexity: 5 });
+    const [tier, next] = tree._tiers;
+    const nearTier = (y) => Math.abs(y - tier.y) < (next.y - tier.y) * 0.25;
+    const joins = tree._branches.filter((b) => nearTier(b.from.y));
+    assert.ok(joins.length >= 2 && joins.length <= 3);
+    assert.ok(joins.every((b) => b.r < 0.46 * tier.r), 'leader remains substantially thicker');
+    const heights = joins.map((b) => b.from.y).sort((a, b) => a - b);
+    assert.ok(heights.slice(1).every((y, i) => y - heights[i] > 0.2 * tier.r), 'not a ring of spokes');
+
+    // Check the visible junction, not just limb radii: the old collar bulged beyond both cylinders.
+    const axes = tree.getColliders().filter((c) => c.type === 'cylinder').map((c) => {
+      const center = new Vector3(...c.position);
+      const half = new Vector3(0, c.height / 2, 0).applyQuaternion(new Quaternion(...c.quaternion));
+      return { axis: new Line3(center.clone().sub(half), center.add(half)), radius: c.radius };
+    });
+    const pos = tree.children[0].geometry.attributes.position, p = new Vector3(), closest = new Vector3();
+    for (let i = 0; i < pos.count; i++) {
+      p.fromBufferAttribute(pos, i);
+      if (nearTier(p.y)) assert.ok(axes.some(({ axis, radius }) => axis.closestPointToPoint(p, true, closest).distanceTo(p) < radius + 1e-5));
+    }
+    tree.dispose();
+  }
+});
+
+test('StylizedTree roots scale with stoutness, stay planted across LODs, and leave collision gaps', () => {
+  const opts = { seed: 12, complexity: 5, leader: true, trunkThickness: 1.6 };
+  const stout = new StylizedTree(opts);
+  const foot = (tree) => {
+    const pos = tree.children[0].geometry.attributes.position, points = new Map();
+    for (let i = 0; i < pos.count; i++) {
+      const p = new Vector3().fromBufferAttribute(pos, i);
+      if (p.y === 0 && p.lengthSq() > 0) points.set(p.toArray().join(','), p);
+    }
+    return [...points.values()].sort((a, b) => Math.atan2(a.z, a.x) - Math.atan2(b.z, b.x));
+  };
+  const footprint = foot(stout);
+  const tips = footprint.filter((p, i, ring) => [1, -1].every((d) => p.length() > ring[(i + d + ring.length) % ring.length].length()));
+  assert.ok(tips.length >= 3 && tips.length <= 5, 'separate root toes, not a round plinth');
+  const slender = new StylizedTree({ ...opts, trunkThickness: 0.65 });
+  const exposure = (tree) => Math.max(...foot(tree).map((p) => p.length())) / tree._shapes.find((s) => s.tag === 'trunk' && s.type === 'cylinder').data.radius;
+  assert.ok(exposure(stout) > 1.4 * exposure(slender), 'not just a uniformly wider copy');
+  for (const options of [{ lowPoly: true }, { complexity: 0, leader: false }, { textures: { bark: 3 } }]) {
+    const other = new StylizedTree({ ...opts, ...options });
+    assert.deepStrictEqual(foot(other), footprint);
+    assert.deepStrictEqual(other._shapes[0], stout._shapes[0], 'lower shaft bends the same way');
+    other.dispose();
+  }
+  const shaft = stout._shapes.filter((s) => s.tag === 'trunk' && s.type === 'cylinder');
+  assert.ok(shaft[0].rotation.angleTo(shaft[1].rotation) > 0.03, 'the shaft changes direction');
+
+  const tags = stout.getColliderTags();
+  const roots = () => stout.getColliders().filter((c, i) => c.type === 'convex' && tags[i] === 'trunk');
+  const hulls = roots().map((c) => new ConvexHull().setFromPoints(c.points.map((p) => new Vector3(...p))));
+  const inside = (p) => hulls.some((hull) => hull.containsPoint(p));
+  for (const tip of tips) assert.ok(inside(tip.clone().multiplyScalar(0.98).setY(1e-5)), 'the exposed tip collides');
+  const valley = footprint.reduce((a, b) => a.length() < b.length() ? a : b);
+  assert.ok(!inside(valley.clone().multiplyScalar(1.3).setY(1e-5)), 'space between roots is not solid');
+
+  stout.position.set(4, 2, -1);
+  stout.rotation.y = 0.7;
+  stout.scale.setScalar(1.8);
+  const worldPoints = roots().flatMap((c) => c.points.map((p) => new Vector3(...p)));
+  for (const p of footprint) assert.ok(worldPoints.some((q) => q.distanceTo(stout.localToWorld(p.clone())) < 1e-5));
+  stout.dispose();
+  slender.dispose();
+});
+
+test('StylizedTree crown reaches towards the light while every core stays inside its own card shell', () => {
+  const reachRatios = [];
+  for (const complexity of [2, 6, 10]) for (let seed = 0; seed < 12; seed++) {
+    const tree = new StylizedTree({ seed, complexity });
+    const { direction } = tree.canopyLean;
+    assert.ok(direction.distanceTo(new StylizedTree({ seed, complexity: 0 }).canopyLean.direction) < 1e-12, 'one light direction per seed');
+    const centers = cardMesh(tree).geometry.attributes.cardCenter;
+    let sunny = -Infinity, shaded = -Infinity, cardIndex = 0;
+    for (let i = 0; i < centers.count; i += 4) {
+      const along = centers.getX(i) * direction.x + centers.getZ(i) * direction.z;
+      sunny = Math.max(sunny, along);
+      shaded = Math.max(shaded, -along);
+    }
+    reachRatios.push(sunny / shaded);
+    if (complexity < 5) continue;
+    // Cards are laid out clump after clump: each clump's own cards must still surround its own core.
+    const tags = tree.getColliderTags();
+    const cores = tree.getColliders().filter((_, i) => tags[i] === 'foliage');
+    tree._clumps.forEach((clump, k) => {
+      for (const point of cores[k].points) assert.ok(new Vector3(...point).sub(clump.center).divide(clump.radii).length() < 0.62, 'core deep inside its clump');
+      for (let i = 0; i < clump.n; i++, cardIndex++) {
+        const card = new Vector3(centers.getX(cardIndex * 4), centers.getY(cardIndex * 4), centers.getZ(cardIndex * 4));
+        assert.ok(card.sub(clump.center).divide(clump.radii).length() > 0.6 - 1e-6, 'card in the shell round its core');
+      }
+    });
+    tree.dispose();
+  }
+  const meanRatio = reachRatios.reduce((a, b) => a + b) / reachRatios.length;
+  assert.ok(meanRatio > 1.12, `sunny side reaches further (mean ratio ${meanRatio.toFixed(3)})`);
+  assert.ok(reachRatios.filter((r) => r > 1).length >= reachRatios.length * 0.85, 'nearly every tree leans visibly');
 });
 
 test('Forest complexity picks the 3D tree levels; sizeVariety spreads the variants', () => {
