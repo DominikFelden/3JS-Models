@@ -688,8 +688,8 @@ test('Forest canopy covers the trees at crown height and offers a canopy texture
   pinned.dispose();
 });
 
-import { StylizedTree, STYLIZED_COVER, STYLIZED_FOREST_LEVELS } from '../src/index.ts';
-import { drawLeafClumps, CARD_GRID, CARD_PICTURES } from '../src/models/leafCards.ts';
+import { StylizedTree, CARD_SIZE, STYLIZED_COVER, STYLIZED_FOREST_LEVELS } from '../src/index.ts';
+import { drawLeafClumps, layoutLeafClump, CARD_GRID, CARD_PICTURES } from '../src/models/leafCards.ts';
 
 const cardMesh = (t) => t.children.find((m) => m.geometry?.attributes.cardCenter);
 const triangles = (t) => t.children.filter((m) => !m.userData.shadowOnly).reduce((n, m) => n + (m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count) / 3, 0);
@@ -748,6 +748,20 @@ test('StylizedTree: cheap blob core plus billboard leaf cards; lower complexitie
   [full, mid, big].forEach((t) => t.dispose());
 });
 
+test('all four arrangements of a leaf shape paint blades of the same length and width', () => {
+  for (let row = 0; row < CARD_GRID; row++) {
+    const frame = 128, firstPicture = row * CARD_GRID;
+    const [reference] = layoutLeafClump(firstPicture, frame).leaves;
+    for (let col = 0; col < CARD_GRID; col++) {
+      const { leaves } = layoutLeafClump(firstPicture + col, frame);
+      for (const leaf of leaves) {
+        assert.equal(leaf.length, reference.length);
+        assert.equal(leaf.width, reference.width);
+      }
+    }
+  }
+});
+
 test('leaf-card clumps are different cut-out pictures with ink outlines', () => {
   const { data, size, mean } = drawLeafClumps(256);
   const f = size / CARD_GRID, masks = [];
@@ -755,7 +769,11 @@ test('leaf-card clumps are different cut-out pictures with ink outlines', () => 
     let inside = 0, ink = 0, mask = '';
     for (let y = 0; y < f; y++) for (let x = 0; x < f; x++) {
       const i = ((Math.floor(q / CARD_GRID) * f + y) * size + (q % CARD_GRID) * f + x) * 4;
-      if (data[i + 3]) { inside++; if (data[i] < 100) ink++; }
+      if (data[i + 3]) {
+        assert.ok(x > 0 && y > 0 && x < f - 1 && y < f - 1, `clump ${q} crosses its gutter`);
+        inside++;
+        if (data[i] < 100) ink++;
+      }
       if (x % 4 === 0 && y % 4 === 0) mask += data[i + 3] ? 1 : 0;
     }
     assert.ok(inside / (f * f) > 0.25 && inside / (f * f) < 0.85, `clump ${q} covers part of its frame (${inside / (f * f)})`);
@@ -771,24 +789,20 @@ test('leaf-card clumps are different cut-out pictures with ink outlines', () => 
   assert.ok(mean > 0.2 && mean < 1);
 });
 
-const cardSizes = (t) => {
-  const c = cardMesh(t).geometry.attributes.cardCorner, s = [];
-  for (let i = 0; i < c.count; i += 4) s.push(2 * Math.hypot(c.getX(i), c.getY(i)) / Math.SQRT2);
-  return s;
-};
-const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
-
 test('StylizedTree leaf cards keep their size at every complexity; only leafSize changes it', () => {
-  const sizes = [];
-  for (let c = 1; c <= 10; c++) for (const lowPoly of [false, true]) {
-    const t = new StylizedTree({ seed: 9, complexity: c, lowPoly });
-    sizes.push(mean(cardSizes(t)));
+  const checkSize = (complexity, lowPoly, leafSize = 1) => {
+    const t = new StylizedTree({ seed: 9, complexity, lowPoly, leafSize });
+    const corners = cardMesh(t).geometry.attributes.cardCorner;
+    for (let i = 0; i < corners.count; i += 4) {
+      for (const j of [i + 1, i + 3]) {
+        const side = Math.hypot(corners.getX(j) - corners.getX(i), corners.getY(j) - corners.getY(i));
+        assert.ok(near(side, CARD_SIZE * leafSize), `card ${i / 4}: side ${side}, expected ${CARD_SIZE * leafSize}`);
+      }
+    }
     t.dispose();
-  }
-  assert.ok(Math.max(...sizes) / Math.min(...sizes) < 1.08, sizes.map((s) => s.toFixed(2)).join(' '));
-  const big = new StylizedTree({ seed: 9, complexity: 6, leafSize: 1.5 });
-  assert.ok(Math.abs(mean(cardSizes(big)) / sizes[0] - 1.5) < 0.1, 'leafSize scales the cards');
-  big.dispose();
+  };
+  for (let c = 1; c <= 10; c++) for (const lowPoly of [false, true]) checkSize(c, lowPoly);
+  checkSize(6, false, 1.5);
 });
 
 test('StylizedTree crown keeps its reach as complexity grows', () => {
@@ -812,23 +826,21 @@ test('StylizedTree crown keeps its reach as complexity grows', () => {
   }
 });
 
-test('StylizedTree leaf cards vary: pictures, stretch and mirroring', () => {
+test('StylizedTree leaf cards vary by arrangement, rotation and mirroring', () => {
   const t = new StylizedTree({ seed: 9, complexity: 5 });
   const g = cardMesh(t).geometry, uv = g.attributes.uv, cor = g.attributes.cardCorner;
-  const pictures = new Set(), aspects = [];
+  const pictures = new Set(), rotations = new Set();
   let flipped = 0;
   for (let i = 0; i < uv.count; i += 4) {
     const u0 = Math.min(uv.getX(i), uv.getX(i + 1)), v0 = Math.min(uv.getY(i), uv.getY(i + 2));
     pictures.add(`${Math.round(u0 * CARD_GRID)},${Math.round(v0 * CARD_GRID)}`);
     if (uv.getX(i) > uv.getX(i + 1)) flipped++;
-    const w = Math.hypot(cor.getX(i + 1) - cor.getX(i), cor.getY(i + 1) - cor.getY(i));
-    const h = Math.hypot(cor.getX(i + 3) - cor.getX(i), cor.getY(i + 3) - cor.getY(i));
-    aspects.push(w / h);
+    rotations.add(Math.floor(Math.atan2(cor.getY(i + 1) - cor.getY(i), cor.getX(i + 1) - cor.getX(i)) / (Math.PI / 2)));
   }
   const n = uv.count / 4;
   assert.strictEqual(pictures.size, CARD_GRID, 'all arrangements of the tree\'s leaf shape');
   assert.ok(flipped > n * 0.3 && flipped < n * 0.7, `${flipped} of ${n} mirrored`);
-  assert.ok(Math.min(...aspects) < 0.9 && Math.max(...aspects) > 1.1, 'stretched both ways');
+  assert.equal(rotations.size, 4, 'cards face different directions within the billboard plane');
   const rows = new Set([1, 2, 3, 4, 5, 6, 7, 8].map((seed) => {
     const s = new StylizedTree({ seed, complexity: 2 });
     const v = Math.floor(Math.min(...[0, 1, 2, 3].map((k) => cardMesh(s).geometry.attributes.uv.getY(k))) * CARD_GRID + 1e-6);

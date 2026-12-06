@@ -17,7 +17,7 @@ export const STYLIZED_COVER = [0, 0.5, 0.65, 0.8, 0.9];
 /** Share of the needed cards of `lowPoly` trees. */
 const LOW_POLY_COVER = 0.6;
 
-/** Mean leaf-card size (world units, times `leafSize`): the same at every complexity and LOD. */
+/** Side length of a square leaf card (world units, times `leafSize`) at every complexity and LOD. */
 export const CARD_SIZE = 0.9;
 
 /** Core blobs fill this share of their clump's radius; the leaf cards sit around them. */
@@ -50,11 +50,11 @@ const ellipsoidNormal = (p, c, r, out) => out.set((p.x - c.x) / r.x ** 2, (p.y -
  * crown is lit as one soft volume; the cards have no specular sheen (it would
  * wash them out from below).
  *
- * Leaves keep their size: every card is `CARD_SIZE` x `leafSize` (±15%) at
- * every complexity and in `lowPoly`; complexity only changes how many there
- * are. Each tree has one leaf shape (oval, slender, round or pointed, from its
- * seed); each card shows one of four arrangements of it (rosette, spray along
- * a twig, hanging fan, loose cluster), stretched and mirrored at random.
+ * Each tree has one leaf shape (oval, slender, round or pointed, from its seed)
+ * and all its leaves have the same length and width. Square cards show four
+ * arrangements (rosette, spray along a twig, hanging fan, loose cluster), rotated
+ * and mirrored but never stretched. Their side length is `CARD_SIZE` times
+ * `leafSize` at every complexity and in `lowPoly`; only the card count changes.
  *
  * complexity 0..10 (default 2):
  *   0..4  one crown on three limbs, with the `STYLIZED_COVER` share of the
@@ -296,12 +296,8 @@ export class StylizedTree extends WorldModel {
     shadowMesh.onAfterRender = () => { shadowMesh.geometry.setDrawRange(0, shadowCount); };
 
     // Leaf cards fill a shell all round each clump (outer 40% of its radius): a golden-angle spiral
-    // with van der Corput heights spreads any count evenly. All cards share one size (`CARD_SIZE`
-    // times `leafSize`, ±15%), whatever the complexity: the single crown gets its `STYLIZED_COVER`
-    // share of the cards it needs to cover its core from every side (`COVER`), branch clumps all. Every
-    // clump has its own PRNG, so its first cards never move when more are added (complexity,
-    // lowPoly). Each card picks one of the arrangements of the tree's leaf shape, stretched and
-    // mirrored at random, so no two neighbours look alike.
+    // with van der Corput heights spreads any count evenly. Every clump has its own PRNG, so
+    // its first cards never move when more are added (complexity, lowPoly).
     this._clumps = crowns;
     const cards = [];
     const seeds = crowns.map(() => (rnd() * 0x100000000) >>> 0);
@@ -316,9 +312,12 @@ export class StylizedTree extends WorldModel {
         const center = cr.center.clone().add(new Vector3(Math.cos(a) * ring, h, Math.sin(a) * ring).multiply(cr.radii).multiplyScalar(depth));
         const hy = (center.y - C.y) / radii.y;
         const tint = this._tint(0.5 + 0.5 * hy, 0.8 + 0.2 * (depth - 0.6) / 0.4, rand);
+        r(); // Former size draw: keep the seeded card layout and rotations.
+        const angle = r() * Math.PI * 2;
+        const clump = leafShape * CARD_GRID + Math.floor(r() * CARD_GRID);
+        r(); // Former stretch draw.
         cards.push({
-          center, size: rand(0.85, 1.15) * cardSize, angle: r() * Math.PI * 2,
-          clump: leafShape * CARD_GRID + Math.floor(r() * CARD_GRID), aspect: rand(0.8, 1.25), flip: r() < 0.5,
+          center, size: cardSize, angle, clump, flip: r() < 0.5,
           normal: this._crownNormal(center, null, 0), tint,
         });
       }
